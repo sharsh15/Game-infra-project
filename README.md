@@ -15,66 +15,43 @@
 ## Architecture at a glance
 
 <p align="center">
-  <img src="docs/architecture-overview.png" alt="Multi-region game backend architecture" width="900"/>
+  <img src="docs/architecture-overview.png" alt="Multi-region game backend on AWS EKS — Global Accelerator to 6 regional EKS stacks" width="100%"/>
 </p>
 
-<p align="center"><em>Conceptual overview — players → Global Accelerator → regional EKS → shared data plane.</em></p>
+<details>
+<summary><strong>Vector version (SVG)</strong> — open if you want a crisp zoomable copy</summary>
+<br/>
+<p align="center">
+  <img src="docs/architecture-overview.svg" alt="Architecture diagram SVG" width="100%"/>
+</p>
+</details>
 
-### High-level traffic flow (this repo)
+**Request path:** Client → **Global Accelerator** (nearest healthy region) → **WAF** → **ALB** → **EKS `game-backend`** (HPA) → **MongoDB Atlas / Upstash Redis**.
 
-```mermaid
-flowchart TB
-  subgraph Clients
-    U[Unity mobile clients]
-    A[Admin panel]
-  end
-
-  GA[AWS Global Accelerator<br/>+ Shield Standard]
-
-  subgraph Regions["6 identical regional stacks"]
-    direction LR
-    R1[ap-south-1<br/>India]
-    R2[us-east-1<br/>N. Virginia]
-    R3[us-west-1<br/>California]
-    R4[eu-central-1<br/>Frankfurt]
-    R5[ap-northeast-2<br/>Seoul]
-    R6[ap-southeast-1<br/>Singapore]
-  end
-
-  EXT[(MongoDB Atlas<br/>+ Upstash Redis)]
-
-  U --> GA
-  A --> GA
-  GA --> R1 & R2 & R3 & R4 & R5 & R6
-  R1 & R2 & R3 & R4 & R5 & R6 --> EXT
-```
-
-**How it works for a player:** Global Accelerator picks the nearest healthy region → WAF checks the request → ALB routes to `game-backend` pods on EKS → pods talk to shared MongoDB / Redis.
-
-### Inside one region
+### Zoom: inside one region
 
 ```mermaid
 flowchart LR
   GA[Global Accelerator] --> WAF[AWS WAF]
-  WAF --> ALB[Application Load Balancer]
-  ALB --> PODS[game-backend pods<br/>HPA 2–15]
-  PODS --> SM[Secrets via ESO<br/>from Secrets Manager]
-  PODS --> CW[CloudWatch<br/>logs + metrics]
-  CA[Cluster Autoscaler] -.-> NODES[EKS node group]
-  PODS -.-> NODES
+  WAF --> ALB[ALB Ingress]
+  ALB --> PODS[game-backend<br/>HPA 2-15]
+  PODS --> DATA[(MongoDB + Redis)]
+  PODS --> SEC[Secrets Manager<br/>via ESO]
+  PODS --> OBS[CloudWatch + ADOT]
+  AS[Cluster Autoscaler] -.-> NG[EKS nodes]
+  PODS -.-> NG
 ```
 
-### CI/CD pipeline
+### Zoom: CI/CD
 
 ```mermaid
 flowchart LR
-  DEV[Git push] --> J[Jenkins]
-  J --> SQ[SonarQube<br/>quality gate]
-  SQ --> BUILD[Docker build]
-  BUILD --> ECR[Amazon ECR]
-  ECR --> D1[Deploy region 1]
-  ECR --> D2[Deploy region N…]
-  D1 & D2 --> HC[Health check<br/>/api/health]
+  Git[Git push] --> J[Jenkins]
+  J --> SQ[SonarQube]
+  SQ --> Build[Docker build]
+  Build --> ECR[Amazon ECR]
+  ECR --> R1[Region deploys]
+  R1 --> HC[/api/health]
 ```
 
 ---
@@ -129,8 +106,9 @@ k8s/                       ← app + controller manifests
 secrets-migration/         ← Secrets Manager bootstrap (placeholders)
 Jenkinsfile                ← CI/CD pipeline
 DEPLOYMENT-AND-TEARDOWN-GUIDE.txt
-docs/architecture-overview.png
-ARCHITECTURE-ERASER-DIAGRAM.eraser   ← diagram-as-code (open in Eraser)
+docs/architecture-overview.png       ← recruiter-facing architecture diagram
+docs/architecture-overview.svg       ← same diagram as SVG
+ARCHITECTURE-ERASER-DIAGRAM.eraser   ← detailed diagram-as-code (Eraser)
 ```
 
 ---

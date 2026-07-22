@@ -1,0 +1,183 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 740" role="img" aria-label="Multi-region game backend architecture on AWS EKS">
+  <defs>
+    <style>
+      .title { font: 700 28px system-ui, -apple-system, 'Segoe UI', sans-serif; fill: #0f172a; }
+      .subtitle { font: 500 14px system-ui, -apple-system, 'Segoe UI', sans-serif; fill: #64748b; }
+      .h { font: 700 14px system-ui, -apple-system, 'Segoe UI', sans-serif; fill: #0f172a; }
+      .h-inv { font: 700 17px system-ui, -apple-system, 'Segoe UI', sans-serif; fill: #ffffff; }
+      .p-inv { font: 500 12px system-ui, -apple-system, 'Segoe UI', sans-serif; fill: #bfdbfe; }
+      .small { font: 650 11px system-ui, -apple-system, 'Segoe UI', sans-serif; fill: #1e293b; }
+      .tiny { font: 500 10px system-ui, -apple-system, 'Segoe UI', sans-serif; fill: #64748b; }
+      .chip { font: 700 11px system-ui, -apple-system, 'Segoe UI', sans-serif; fill: #ffffff; letter-spacing: 0.4px; }
+      .bar { font: 600 13px system-ui, -apple-system, 'Segoe UI', sans-serif; fill: #f8fafc; }
+      .bar-label { font: 700 10px system-ui, -apple-system, 'Segoe UI', sans-serif; fill: #94a3b8; letter-spacing: 0.8px; }
+    </style>
+    <filter id="shadow" x="-4%" y="-4%" width="108%" height="112%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.08"/>
+    </filter>
+  </defs>
+
+  <rect width="1200" height="740" fill="#f1f5f9"/>
+  <rect x="20" y="20" width="1160" height="700" rx="22" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5" filter="url(#shadow)"/>
+
+  <text x="52" y="64" class="title">Multi-Region Game Backend on AWS EKS</text>
+  <text x="52" y="88" class="subtitle">Players hit one global endpoint ? nearest healthy region ? shared data plane</text>
+
+  <!-- Clients -->
+  <g>
+    <rect x="52" y="112" width="200" height="64" rx="12" fill="#fff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <rect x="68" y="128" width="32" height="32" rx="8" fill="#e2e8f0"/>
+    <text x="84" y="149" text-anchor="middle" class="small">U</text>
+    <text x="112" y="140" class="h">Unity Clients</text>
+    <text x="112" y="158" class="tiny">Realtime game API</text>
+
+    <rect x="272" y="112" width="200" height="64" rx="12" fill="#fff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <rect x="288" y="128" width="32" height="32" rx="8" fill="#e2e8f0"/>
+    <text x="304" y="149" text-anchor="middle" class="small">M</text>
+    <text x="332" y="140" class="h">Mobile Players</text>
+    <text x="332" y="158" class="tiny">Low-latency access</text>
+
+    <rect x="492" y="112" width="200" height="64" rx="12" fill="#fff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <rect x="508" y="128" width="32" height="32" rx="8" fill="#e2e8f0"/>
+    <text x="524" y="149" text-anchor="middle" class="small">A</text>
+    <text x="552" y="140" class="h">Admin Panel</text>
+    <text x="552" y="158" class="tiny">Ops &amp; support tools</text>
+  </g>
+
+  <!-- Connector lines clients -> GA -->
+  <path d="M152 176 V196 H600" fill="none" stroke="#94a3b8" stroke-width="1.8"/>
+  <path d="M372 176 V196 H600" fill="none" stroke="#94a3b8" stroke-width="1.8"/>
+  <path d="M592 176 V196 H600" fill="none" stroke="#94a3b8" stroke-width="1.8"/>
+  <path d="M600 196 V214" fill="none" stroke="#94a3b8" stroke-width="1.8"/>
+
+  <!-- Global Accelerator -->
+  <rect x="52" y="214" width="1096" height="76" rx="16" fill="#2563eb" filter="url(#shadow)"/>
+  <text x="80" y="246" class="h-inv">AWS Global Accelerator  +  Shield Standard</text>
+  <text x="80" y="268" class="p-inv">Anycast edge � health-based routing � automatic region failover � checks /api/health</text>
+  <rect x="900" y="238" width="220" height="28" rx="14" fill="#1e40af"/>
+  <text x="1010" y="257" text-anchor="middle" class="chip">ONE DNS / ANYCAST ENTRY</text>
+
+  <!-- Fan-out -->
+  <path d="M600 290 V312" stroke="#94a3b8" stroke-width="1.8" fill="none"/>
+  <path d="M137 312 H1063" stroke="#94a3b8" stroke-width="1.8" fill="none"/>
+  <path d="M137 312 V330" stroke="#94a3b8" stroke-width="1.5" fill="none"/>
+  <path d="M322 312 V330" stroke="#94a3b8" stroke-width="1.5" fill="none"/>
+  <path d="M507 312 V330" stroke="#94a3b8" stroke-width="1.5" fill="none"/>
+  <path d="M692 312 V330" stroke="#94a3b8" stroke-width="1.5" fill="none"/>
+  <path d="M877 312 V330" stroke="#94a3b8" stroke-width="1.5" fill="none"/>
+  <path d="M1062 312 V330" stroke="#94a3b8" stroke-width="1.5" fill="none"/>
+
+  <!-- Region cards: 6 x 170, gap 15, start x=52 -->
+  <!-- card template function via repeated groups -->
+  <g>
+    <!-- India -->
+    <g transform="translate(52,330)">
+      <rect width="170" height="232" rx="14" fill="#f0fdfa" stroke="#14b8a6" stroke-width="1.6"/>
+      <rect width="170" height="44" rx="14" fill="#0f766e"/>
+      <rect y="22" width="170" height="22" fill="#0f766e"/>
+      <text x="85" y="28" text-anchor="middle" class="chip">INDIA</text>
+      <text x="85" y="64" text-anchor="middle" class="tiny">ap-south-1</text>
+      <rect x="14" y="78" width="142" height="28" rx="8" fill="#fff7ed" stroke="#fb923c"/>
+      <text x="85" y="96" text-anchor="middle" class="small">AWS WAF</text>
+      <rect x="14" y="114" width="142" height="28" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="85" y="132" text-anchor="middle" class="small">ALB Ingress</text>
+      <rect x="14" y="150" width="142" height="28" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="85" y="168" text-anchor="middle" class="small">EKS game-backend</text>
+      <rect x="14" y="186" width="142" height="28" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="85" y="204" text-anchor="middle" class="small">HPA 2�15 pods</text>
+      <text x="85" y="222" text-anchor="middle" class="tiny">Private subnets + IRSA</text>
+    </g>
+    <!-- Virginia -->
+    <g transform="translate(237,330)">
+      <rect width="170" height="232" rx="14" fill="#f0fdfa" stroke="#14b8a6" stroke-width="1.6"/>
+      <rect width="170" height="44" rx="14" fill="#0f766e"/>
+      <rect y="22" width="170" height="22" fill="#0f766e"/>
+      <text x="85" y="28" text-anchor="middle" class="chip">N. VIRGINIA</text>
+      <text x="85" y="64" text-anchor="middle" class="tiny">us-east-1</text>
+      <rect x="14" y="78" width="142" height="28" rx="8" fill="#fff7ed" stroke="#fb923c"/>
+      <text x="85" y="96" text-anchor="middle" class="small">AWS WAF</text>
+      <rect x="14" y="114" width="142" height="28" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="85" y="132" text-anchor="middle" class="small">ALB Ingress</text>
+      <rect x="14" y="150" width="142" height="28" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="85" y="168" text-anchor="middle" class="small">EKS game-backend</text>
+      <rect x="14" y="186" width="142" height="28" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="85" y="204" text-anchor="middle" class="small">HPA 2�15 pods</text>
+      <text x="85" y="222" text-anchor="middle" class="tiny">Private subnets + IRSA</text>
+    </g>
+    <!-- California -->
+    <g transform="translate(422,330)">
+      <rect width="170" height="232" rx="14" fill="#f0fdfa" stroke="#14b8a6" stroke-width="1.6"/>
+      <rect width="170" height="44" rx="14" fill="#0f766e"/>
+      <rect y="22" width="170" height="22" fill="#0f766e"/>
+      <text x="85" y="28" text-anchor="middle" class="chip">CALIFORNIA</text>
+      <text x="85" y="64" text-anchor="middle" class="tiny">us-west-1</text>
+      <rect x="14" y="78" width="142" height="28" rx="8" fill="#fff7ed" stroke="#fb923c"/>
+      <text x="85" y="96" text-anchor="middle" class="small">AWS WAF</text>
+      <rect x="14" y="114" width="142" height="28" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="85" y="132" text-anchor="middle" class="small">ALB Ingress</text>
+      <rect x="14" y="150" width="142" height="28" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="85" y="168" text-anchor="middle" class="small">EKS game-backend</text>
+      <rect x="14" y="186" width="142" height="28" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="85" y="204" text-anchor="middle" class="small">HPA 2�15 pods</text>
+      <text x="85" y="222" text-anchor="middle" class="tiny">Private subnets + IRSA</text>
+    </g>
+    <!-- Frankfurt -->
+    <g transform="translate(607,330)">
+      <rect width="170" height="232" rx="14" fill="#f0fdfa" stroke="#14b8a6" stroke-width="1.6"/>
+      <rect width="170" height="44" rx="14" fill="#0f766e"/>
+      <rect y="22" width="170" height="22" fill="#0f766e"/>
+      <text x="85" y="28" text-anchor="middle" class="chip">FRANKFURT</text>
+      <text x="85" y="64" text-anchor="middle" class="tiny">eu-central-1</text>
+      <rect x="14" y="78" width="142" height="28" rx="8" fill="#fff7ed" stroke="#fb923c"/>
+      <text x="85" y="96" text-anchor="middle" class="small">AWS WAF</text>
+      <rect x="14" y="114" width="142" height="28" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="85" y="132" text-anchor="middle" class="small">ALB Ingress</text>
+      <rect x="14" y="150" width="142" height="28" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="85" y="168" text-anchor="middle" class="small">EKS game-backend</text>
+      <rect x="14" y="186" width="142" height="28" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="85" y="204" text-anchor="middle" class="small">HPA 2�15 pods</text>
+      <text x="85" y="222" text-anchor="middle" class="tiny">Private subnets + IRSA</text>
+    </g>
+    <!-- Seoul -->
+    <g transform="translate(792,330)">
+      <rect width="170" height="232" rx="14" fill="#f0fdfa" stroke="#14b8a6" stroke-width="1.6"/>
+      <rect width="170" height="44" rx="14" fill="#0f766e"/>
+      <rect y="22" width="170" height="22" fill="#0f766e"/>
+      <text x="85" y="28" text-anchor="middle" class="chip">SEOUL</text>
+      <text x="85" y="64" text-anchor="middle" class="tiny">ap-northeast-2</text>
+      <rect x="14" y="78" width="142" height="28" rx="8" fill="#fff7ed" stroke="#fb923c"/>
+      <text x="85" y="96" text-anchor="middle" class="small">AWS WAF</text>
+      <rect x="14" y="114" width="142" height="28" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="85" y="132" text-anchor="middle" class="small">ALB Ingress</text>
+      <rect x="14" y="150" width="142" height="28" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="85" y="168" text-anchor="middle" class="small">EKS game-backend</text>
+      <rect x="14" y="186" width="142" height="28" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="85" y="204" text-anchor="middle" class="small">HPA 2�15 pods</text>
+      <text x="85" y="222" text-anchor="middle" class="tiny">Private subnets + IRSA</text>
+    </g>
+    <!-- Singapore -->
+    <g transform="translate(977,330)">
+      <rect width="171" height="232" rx="14" fill="#f0fdfa" stroke="#14b8a6" stroke-width="1.6"/>
+      <rect width="171" height="44" rx="14" fill="#0f766e"/>
+      <rect y="22" width="171" height="22" fill="#0f766e"/>
+      <text x="85.5" y="28" text-anchor="middle" class="chip">SINGAPORE</text>
+      <text x="85.5" y="64" text-anchor="middle" class="tiny">ap-southeast-1</text>
+      <rect x="14" y="78" width="143" height="28" rx="8" fill="#fff7ed" stroke="#fb923c"/>
+      <text x="85.5" y="96" text-anchor="middle" class="small">AWS WAF</text>
+      <rect x="14" y="114" width="143" height="28" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="85.5" y="132" text-anchor="middle" class="small">ALB Ingress</text>
+      <rect x="14" y="150" width="143" height="28" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="85.5" y="168" text-anchor="middle" class="small">EKS game-backend</text>
+      <rect x="14" y="186" width="143" height="28" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="85.5" y="204" text-anchor="middle" class="small">HPA 2�15 pods</text>
+      <text x="85.5" y="222" text-anchor="middle" class="tiny">Private subnets + IRSA</text>
+    </g>
+  </g>
+
+  <!-- Shared platform bar -->
+  <rect x="52" y="584" width="1096" height="72" rx="14" fill="#0f172a"/>
+  <text x="76" y="610" class="bar-label">SHARED DATA &amp; PLATFORM SERVICES</text>
+  <text x="76" y="636" class="bar">MongoDB Atlas   �   Upstash Redis   �   Secrets Manager + External Secrets   �   CloudWatch + ADOT   �   Amazon ECR</text>
+
+  <text x="600" y="688" text-anchor="middle" class="tiny">Terraform IaC � Jenkins CI/CD � identical stack repeated in every region</text>
+</svg>
