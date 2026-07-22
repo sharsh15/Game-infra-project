@@ -51,7 +51,7 @@ flowchart LR
   SQ --> Build[Docker build]
   Build --> ECR[Amazon ECR]
   ECR --> R1[Region deploys]
-  R1 --> HC[/api/health]
+  R1 --> HC["Health check /api/health"]
 ```
 
 ---
