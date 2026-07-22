@@ -1,0 +1,977 @@
+================================================================================
+  COMPLETE DEPLOYMENT AND TEARDOWN GUIDE
+  Game Backend on EKS (India / ap-south-1 — repeat for other regions)
+================================================================================
+
+100% Automated Setup — No Manual Steps Required
+
+Last updated: June 2026
+Monitoring: AWS CloudWatch (Container Insights + ADOT + Terraform dashboard)
+Legacy Prometheus/Grafana/Loki: deprecated/prometheus-grafana-loki/ (do not use)
+
+================================================================================
+TABLE OF CONTENTS
+================================================================================
+
+  1. Prerequisites
+  2. Deployment Steps (Phases 0–6, including Phase 4.6 Global Accelerator)
+  3. Verification
+  4. Teardown Steps
+     - CloudWatch monitoring only
+     - Full cluster teardown
+  5. Partial Operations
+  6. EKS Console Access
+  7. Troubleshooting
+  8. Architecture Summary
+  9. Cost Estimate
+ 10. Quick Reference
+ 11. Success Checklist
+ 12. Security Notes
+
+PHASES AT A GLANCE
+------------------
+  Phase 0   → ECR repository (first time only)
+  Phase 1   → Terraform (VPC, EKS, WAF, CloudWatch IAM/log groups)
+  Phase 1.5 → Secrets Manager (MongoDB + Upstash Redis)
+  Phase 2   → kubectl config
+  Phase 3   → Controllers (External Secrets, ALB Controller)
+  Phase 4   → Application (game-backend, Ingress/ALB)
+  Phase 4.5 → Attach WAF to ALB
+  Phase 4.6 → Global Accelerator (multi-region entry point)
+  Phase 5   → CloudWatch monitoring (ADOT + dashboard)
+  Phase 6   → Test application URL
+
+================================================================================
+1. PREREQUISITES
+================================================================================
+
+Required Tools
+----------------
+  - AWS CLI configured with credentials
+  - kubectl installed
+  - Helm 3 installed
+  - Terraform 1.0+ installed
+
+AWS Credentials
+----------------
+  aws sts get-caller-identity
+  # Should show your AWS account details
+
+Environment
+-----------
+  Region:      ap-south-1 (Mumbai) — repeat all phases for each of the 6 regions
+  AWS Account: YOUR_AWS_ACCOUNT_ID
+  Cluster:     eks_cluster_ap_south_1
+  ECR image:   YOUR_AWS_ACCOUNT_ID.dkr.ecr.ap-south-1.amazonaws.com/game-backend:v20June
+
+================================================================================
+2. DEPLOYMENT STEPS
+================================================================================
+
+--------------------------------------------------------------------------------
+PHASE 0: Create ECR Repository (first time only — ~2 minutes)
+--------------------------------------------------------------------------------
+
+Skip if ECR already exists. ECR is in terraform-ECR (separate from regional EKS).
+
+  cd ./terraform-ECR
+  terraform init
+  terraform plan
+  terraform apply -auto-approve
+
+Get ECR URL:
+
+  terraform output ecr_repository_url
+  # Expected: YOUR_AWS_ACCOUNT_ID.dkr.ecr.ap-south-1.amazonaws.com/game-backend
+
+Verify:
+
+  aws ecr describe-repositories --region ap-south-1 --repository-names game-backend
+
+--------------------------------------------------------------------------------
+PHASE 1: Deploy Infrastructure + WAF (~20–30 minutes)
+--------------------------------------------------------------------------------
+
+  cd ./terraform-India
+  terraform init
+  terraform plan
+  terraform apply -auto-approve
+
+What gets created:
+  - VPC with public/private subnets, Internet Gateway, NAT Gateway
+  - EKS Cluster (v1.34)
+  - Node groups (general + optional monitoring nodes)
+  - IAM Roles (EKS, nodes, ALB Controller, External Secrets, CloudWatch, ADOT)
+  - OIDC Provider
+  - Security group rule for ALB → Pods
+  - EKS Addons (VPC-CNI, CoreDNS, kube-proxy, EBS CSI, metrics-server)
+  - EKS Access Entries (AWS Console Resources tab)
+  - WAF Web ACL (attached to ALB in Phase 4.5)
+  - CloudWatch Log Groups (WAF, Container Insights, EKS control plane, EMF)
+  - CloudWatch dashboard + alarms (Terraform — applied in Phase 5 script)
+
+When complete:
+
+  Apply complete! Resources: 50+ added, 0 changed, 0 destroyed.
+
+  Outputs include:
+    cluster_name           = "eks_cluster_ap_south_1"
+    vpc_id                 = "vpc-xxxxx"
+    waf_association_status = "NOT_ASSOCIATED — run Phase 4.5 after ALB exists"
+    cloudwatch_dashboard_url = "https://ap-south-1.console.aws.amazon.com/cloudwatch/..."
+
+Note: CloudWatch EKS add-on and ADOT collector are applied in Phase 5 (cloudwatch-deploy.sh).
+
+--------------------------------------------------------------------------------
+PHASE 1.5: Secrets Manager — Upstash Redis + MongoDB (~5 minutes)
+--------------------------------------------------------------------------------
+
+Redis is Upstash (SaaS), same credentials in every AWS region — like MongoDB Atlas.
+Get UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN from https://console.upstash.com/
+
+  cd ./secrets-migration
+  export REGION=ap-south-1
+  export UPSTASH_SECRET_JSON='{
+    "rest_url": "https://your-database.upstash.io",
+    "rest_token": "YOUR_UPSTASH_REST_TOKEN"
+  }'
+  ./01-create-secrets-in-aws.sh
+
+Repeat with the same UPSTASH_SECRET_JSON for each region (Frankfurt, Singapore, etc.).
+
+Verify:
+
+  aws secretsmanager get-secret-value --region ap-south-1 --secret-id game-backend/upstash \
+    --query SecretString --output text | jq .
+
+--------------------------------------------------------------------------------
+PHASE 2: Configure kubectl (~1 minute)
+--------------------------------------------------------------------------------
+
+  aws eks update-kubeconfig --region ap-south-1 --name eks_cluster_ap_south_1
+  kubectl get nodes
+  # Expected: 2+ nodes in Ready state
+
+--------------------------------------------------------------------------------
+PHASE 3: Install Controllers (~5 minutes)
+--------------------------------------------------------------------------------
+
+3.1 External Secrets Operator
+------------------------------
+
+  cd ./secrets-migration
+  bash 03-install-external-secrets.sh
+
+Verify:
+
+  kubectl get pods -n external-secrets
+  # Expected: external-secrets pod Running
+
+3.2 AWS Load Balancer Controller
+---------------------------------
+
+  helm repo add eks https://aws.github.io/eks-charts
+  helm repo update
+
+  cd ./terraform-India
+  VPC_ID=$(terraform output -raw vpc_id)
+  ROLE_ARN=$(terraform output -raw aws_load_balancer_controller_role_arn)
+  CLUSTER_NAME=$(terraform output -raw eks_cluster_name)
+
+  helm upgrade --install aws-load-balancer-controller eks/aws-load-balancer-controller \
+    -n kube-system \
+    --set clusterName="$CLUSTER_NAME" \
+    --set serviceAccount.create=true \
+    --set serviceAccount.name=aws-load-balancer-controller \
+    --set serviceAccount.annotations."eks\.amazonaws\.com/role-arn"="$ROLE_ARN" \
+    --set region=ap-south-1 \
+    --set vpcId="$VPC_ID"
+
+  kubectl wait --for=condition=ready pod \
+    -l app.kubernetes.io/name=aws-load-balancer-controller \
+    -n kube-system --timeout=90s
+
+Verify:
+
+  kubectl get deployment -n kube-system aws-load-balancer-controller
+  # Expected: 2/2 pods ready
+
+--------------------------------------------------------------------------------
+PHASE 4: Deploy Application (~5 minutes)
+--------------------------------------------------------------------------------
+
+Option A — manual apply:
+
+  cd ./k8s
+
+  kubectl create namespace game-app
+
+  kubectl apply -f secretstore.yaml
+  kubectl apply -f external-secrets.yaml
+  sleep 10
+  kubectl get externalsecrets -n game-app
+  # All: STATUS SecretSynced, READY True
+
+  kubectl apply -f game-backend-deployment.yaml
+  kubectl apply -f game-backend-service.yaml
+  kubectl apply -f hpa.yaml
+
+  kubectl wait --for=condition=ready pod -l app=game-backend -n game-app --timeout=120s
+
+  kubectl apply -f game-backend-ingress-alb.yaml
+
+Option B — all-in-one script (no monitoring):
+
+  cd ./k8s
+  ./deployment.sh
+
+Wait for ALB (~2–3 minutes):
+
+    kubectl apply -f game-backend-ingress-alb.yaml --watch
+  # Ctrl+C once ADDRESS is populated
+
+Save ALB hostname:
+
+  ALB_URL=$(kubectl get ingress game-backend-ingress -n game-app \
+    -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+  echo "ALB: $ALB_URL"
+
+Notes:
+  - No in-cluster Redis pod — Upstash via External Secrets
+  - Image tag in game-backend-deployment.yaml (current: v20June)
+  - prometheus.io/* pod annotations are used by ADOT to scrape /metrics (Phase 5)
+
+--------------------------------------------------------------------------------
+PHASE 4.5: Attach WAF to ALB (~2 minutes)
+--------------------------------------------------------------------------------
+
+Run after Phase 4 once ALB ADDRESS is populated.
+WAF Web ACL was created in Phase 1; this links it to the live ALB.
+
+  cd ./terraform-India
+  terraform apply -var="enable_waf_association=true" -auto-approve
+
+Verify:
+
+  terraform output waf_association_status
+  # Expected: ASSOCIATED
+
+  terraform output waf_dashboard_url
+
+WAF rules:
+  Priority 1 — IP Reputation List (botnets, Tor, malicious IPs)
+  Priority 2 — Common Rule Set (XSS, LFI, RFI)
+  Priority 3 — SQLi Rule Set
+  Priority 4 — Known Bad Inputs (Log4Shell, SSRF)
+  Priority 5 — Rate Limit (1000 req/5min per IP)
+
+Global Accelerator: client_ip_preservation_enabled = true — WAF sees real player IP
+via X-Forwarded-For, not GA edge IPs.
+
+Tune rate limit:
+
+  terraform apply -var="enable_waf_association=true" -var="waf_rate_limit=3000" -auto-approve
+
+Repeat Phase 4 + 4.5 for other regions:
+  terraform-Frankfurt, terraform-N.Virginia, terraform-Seoul,
+  terraform-Singapore, terraform-California
+
+--------------------------------------------------------------------------------
+PHASE 4.6: Deploy Global Accelerator (~10 minutes)
+--------------------------------------------------------------------------------
+
+Run after Phase 4 + 4.5 (ALB must exist and /api/health must return 200).
+Global Accelerator is deployed once from terraform-Global (not per-region).
+Start with India only; add other regions later by filling more lb_arn_* values.
+
+Prerequisites
+-------------
+  [ ] game-backend Ingress has ALB hostname populated
+  [ ] curl http://<ALB>/api/health returns 200
+  [ ] WAF associated (Phase 4.5) — recommended before GA
+
+Step 1 — Get India ALB ARN
+---------------------------
+
+  HOSTNAME=$(kubectl get ingress game-backend-ingress -n game-app \
+    -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+  echo "ALB: $HOSTNAME"
+
+  aws elbv2 describe-load-balancers --region ap-south-1 \
+    --query "LoadBalancers[?DNSName=='$HOSTNAME'].LoadBalancerArn" --output text
+
+  # Or auto-discover all regions:
+  cd ./terraform-Global
+  chmod +x get-lb-arns.sh
+  ./get-lb-arns.sh
+
+Step 2 — Update terraform.tfvars
+---------------------------------
+
+  cd ./terraform-Global
+  nano terraform.tfvars
+
+  # India only (leave others as "" until those regions are deployed):
+  lb_arn_india      = "arn:aws:elasticloadbalancing:ap-south-1:.../..."
+  lb_arn_n_virginia = ""
+  lb_arn_frankfurt  = ""
+  lb_arn_seoul      = ""
+  lb_arn_singapore  = ""
+  lb_arn_california = ""
+
+  Note: If you redeploy the Ingress, the ALB ARN changes — re-run get-lb-arns.sh.
+
+Step 3 — Init Terraform (first time only)
+----------------------------------------
+
+  cd ./terraform-Global
+  terraform init
+
+  # If prompted to copy local state to S3 backend, type: yes
+  # Or non-interactive:
+  echo "yes" | terraform init -migrate-state
+
+Step 4 — Deploy Global Accelerator
+-----------------------------------
+
+  terraform plan
+  terraform apply
+
+  Endpoint group creation can take 5–10 minutes — this is normal.
+  GA provisions global anycast IPs even with only one regional endpoint.
+
+Step 5 — Save outputs
+---------------------
+
+  terraform output global_accelerator_dns_name
+  terraform output global_accelerator_ip_addresses
+
+Step 6 — Test
+-------------
+
+  GA_DNS=$(terraform output -raw global_accelerator_dns_name)
+  curl http://$GA_DNS/api/health
+
+  Expected: HTTP 200, same JSON as direct ALB health check.
+
+Step 7 — Point clients at GA (not the regional ALB)
+----------------------------------------------------
+
+  Base URL:  http://<GA_DNS>
+  Health:    GET  /api/health
+  Matchmaking: POST /api/matchmaking/{userId}/ticket
+
+  Unity / mobile clients MUST send these headers (WAF blocks without User-Agent):
+    User-Agent: ReignOfMonsters/1.0 (Unity Game Client)
+    Content-Type: application/json
+    Accept: application/json
+
+  Use http:// not https:// until TLS is configured on the ALB.
+
+  Full WAF client rules: Devops-harsh/documents/WAF-CLIENT-INTEGRATION.md
+
+Add more regions later
+----------------------
+  1. Deploy Phase 4 + 4.5 in the new region
+  2. Add that region's ALB ARN to terraform.tfvars
+  3. terraform apply in terraform-Global (adds endpoint group; GA is not recreated)
+
+Troubleshooting
+---------------
+  - ResourceAlreadyExistsException on S3 flow-logs bucket during destroy:
+    Bucket has versioned flow logs. Empty it first, or set force_destroy = true
+    on aws_s3_bucket.global_accelerator_logs in global-accelerator.tf.
+  - Unity gets 403 HTML (not JSON): WAF block — add User-Agent header.
+  - GA health times out right after apply: wait 1–2 min for edge propagation.
+  - Old GA DNS stops working after destroy: run terraform apply for a new DNS name.
+
+Teardown Global Accelerator only
+---------------------------------
+
+  cd ./terraform-Global
+  terraform destroy
+
+  If S3 bucket delete fails (BucketNotEmpty):
+    aws s3 rm s3://game-backend-global-accelerator-logs-<suffix> --recursive
+    # Then delete object versions if versioning enabled, and re-run destroy.
+
+--------------------------------------------------------------------------------
+PHASE 5: Deploy CloudWatch Monitoring (~10 minutes)
+--------------------------------------------------------------------------------
+
+Run after Phase 4 (game-backend must be running so /metrics can be scraped).
+
+Current stack:
+  - amazon-cloudwatch-observability EKS add-on (Fluent Bit + CloudWatch agent)
+  - ADOT collector (Prometheus scrape → CloudWatch EMF, namespace GameBackend)
+  - Terraform dashboard + alarms
+
+One-shot deploy:
+
+  cd ./k8s
+  chmod +x cloudwatch-deploy.sh
+  ./cloudwatch-deploy.sh
+
+What the script does:
+  1. Terraform apply (CloudWatch IAM, log groups, EKS add-on, dashboard, alarms)
+  2. Waits for amazon-cloudwatch namespace
+  3. Deploys ADOT collector with correct IRSA role ARN
+
+Manual step-by-step (alternative):
+
+  cd ./terraform-India
+  terraform apply
+
+  aws eks update-kubeconfig --region ap-south-1 --name eks_cluster_ap_south_1
+  kubectl apply -f ./k8s/adot-collector.yaml
+
+Open dashboard:
+
+  cd ./terraform-India
+  terraform output cloudwatch_dashboard_url
+
+  # Direct URL (India):
+  https://ap-south-1.console.aws.amazon.com/cloudwatch/home?region=ap-south-1#dashboards/dashboard/GameBackend-EKS-ap-south-1
+
+Verify metrics (~2 min after deploy):
+
+  aws cloudwatch list-metrics --namespace GameBackend --region ap-south-1 \
+    --query 'Metrics[*].MetricName' --output table
+
+Verify ADOT collector:
+
+  kubectl get pods -n amazon-cloudwatch
+  kubectl logs -n amazon-cloudwatch deployment/adot-collector --tail=30
+
+Verify logs in CloudWatch:
+
+  aws logs tail /aws/containerinsights/eks_cluster_ap_south_1/application \
+    --region ap-south-1 --since 5m --filter-pattern "game-backend"
+
+Logs Insights — all game-backend logs:
+
+  fields @timestamp, kubernetes.pod_name, log
+  | filter kubernetes.namespace_name = "game-app"
+  | filter kubernetes.labels.app = "game-backend"
+  | sort @timestamp desc
+  | limit 100
+
+Logs Insights — user census (all registered users, every 30s):
+
+  fields @timestamp, log
+  | filter log like /user_census/
+  | sort @timestamp desc
+  | limit 50
+
+Key Terraform / K8s files:
+  terraform-India/iam-cloudwatch-observability.tf
+  terraform-India/cloudwatch-observability.tf
+  terraform-India/cloudwatch-dashboard.tf
+  terraform-India/cloudwatch-dashboard.json.tpl
+  k8s/adot-collector.yaml
+  k8s/cloudwatch-deploy.sh
+  k8s/CLOUDWATCH-MONITORING.md  (detailed reference)
+
+Legacy monitoring (deprecated — do not deploy):
+  deprecated/prometheus-grafana-loki/
+
+Optional cost saving: scale monitoring node group to 0 (no longer required for CloudWatch):
+
+  aws eks update-nodegroup-config \
+    --cluster-name eks_cluster_ap_south_1 \
+    --nodegroup-name monitoring-nodes-ap-south-1 \
+    --region ap-south-1 \
+    --scaling-config minSize=0,maxSize=2,desiredSize=0
+
+--------------------------------------------------------------------------------
+PHASE 6: Get Application URL and Test
+--------------------------------------------------------------------------------
+
+  ALB_URL=$(kubectl get ingress game-backend-ingress -n game-app \
+    -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+  echo "Application URL: http://$ALB_URL"
+
+  sleep 60
+
+  curl http://$ALB_URL/api/health
+
+If Phase 4.6 (Global Accelerator) was deployed, also test:
+
+  GA_DNS=$(cd ./terraform-Global && \
+    terraform output -raw global_accelerator_dns_name)
+  echo "Global Accelerator URL: http://$GA_DNS"
+  curl http://$GA_DNS/api/health
+
+Expected response:
+
+  {"status":"ok","message":"Service is healthy","mongodb":"connected",
+   "redis":"connected","timestamp":"..."}
+
+================================================================================
+3. VERIFICATION
+================================================================================
+
+Check All Components
+--------------------
+
+  # 1. EKS nodes
+  kubectl get nodes
+
+  # 2. Controllers
+  kubectl get pods -n kube-system -l app.kubernetes.io/name=aws-load-balancer-controller
+  kubectl get pods -n external-secrets
+
+  # 3. Application (no redis-0 — Upstash is external)
+  kubectl get pods -n game-app
+  # game-backend pods Running 1/1
+
+  # 4. Ingress / ALB
+  kubectl get ingress -n game-app
+
+  # 5. Secrets synced
+  kubectl get externalsecrets -n game-app
+
+  # 6. WAF
+  cd ./terraform-India
+  terraform output waf_association_status
+
+  # 7. Target health
+  TARGET_GROUP_ARN=$(aws elbv2 describe-target-groups --region ap-south-1 \
+    --query 'TargetGroups[?contains(TargetGroupName, `gameapp`)].TargetGroupArn' \
+    --output text)
+  aws elbv2 describe-target-health --region ap-south-1 \
+    --target-group-arn $TARGET_GROUP_ARN \
+    --query 'TargetHealthDescriptions[0].TargetHealth.State' --output text
+  # Expected: healthy
+
+  # 8. Health endpoint
+  curl http://$ALB_URL/api/health
+
+  # 9. CloudWatch monitoring
+  kubectl get pods -n amazon-cloudwatch
+  # Expected: adot-collector, fluent-bit, cloudwatch-agent Running
+
+  aws cloudwatch list-metrics --namespace GameBackend --region ap-south-1 \
+    --query 'length(Metrics)'
+
+  cd ./terraform-India
+  terraform output cloudwatch_dashboard_url
+
+View Application Logs (kubectl)
+-------------------------------
+
+  kubectl logs -n game-app -l app=game-backend --tail=50 -f
+
+View Application Logs (CloudWatch)
+----------------------------------
+
+  aws logs tail /aws/containerinsights/eks_cluster_ap_south_1/application \
+    --region ap-south-1 --since 10m --filter-pattern "game-backend"
+
+================================================================================
+4. TEARDOWN STEPS
+================================================================================
+
+Recommended order: GA lockdown off → WAF detach → ingress/ALB → GA → rest
+
+IMPORTANT — If alb-ga-lockdown was enabled (Phase 4.6+ security hardening):
+  Remove GA lockdown rules BEFORE deleting the Ingress. Otherwise the ALB
+  Controller may fail to delete the k8s-gamebackendgroup security group and the
+  Ingress will stay stuck in Terminating (finalizer never clears).
+
+  cd ./terraform-India
+  terraform apply -var="enable_alb_ga_lockdown=false" \
+    -var="enable_waf_association=true" -auto-approve
+
+  # Verify GA lockdown rules are gone (optional):
+  # ALB_SG=$(aws elbv2 describe-load-balancers --region ap-south-1 \
+  #   --query 'LoadBalancers[?contains(LoadBalancerName,`k8s-gamebackend`)].SecurityGroups[0]' --output text)
+  # aws ec2 describe-security-groups --region ap-south-1 --group-ids $ALB_SG
+
+--------------------------------------------------------------------------------
+Teardown CloudWatch monitoring only
+--------------------------------------------------------------------------------
+
+Keeps EKS cluster and game-backend running.
+
+  # Remove ADOT collector
+  kubectl delete -f ./k8s/adot-collector.yaml --ignore-not-found
+
+  # Remove EKS add-on (optional — stops log shipping to CloudWatch)
+  aws eks delete-addon --cluster-name eks_cluster_ap_south_1 \
+    --addon-name amazon-cloudwatch-observability --region ap-south-1
+
+  # Remove Terraform CloudWatch resources (dashboard, alarms, log groups, IAM)
+  cd ./terraform-India
+  terraform destroy -target=aws_cloudwatch_dashboard.game_backend \
+    -target=aws_cloudwatch_metric_alarm.game_backend_pod_restarts \
+    -target=aws_cloudwatch_metric_alarm.game_backend_high_cpu \
+    -target=aws_cloudwatch_metric_alarm.mongodb_disconnected \
+    -target=aws_eks_addon.amazon_cloudwatch_observability \
+    -auto-approve
+
+To redeploy: run Phase 5 again (./cloudwatch-deploy.sh).
+
+Remove legacy Prometheus/Grafana/Loki (if still present from old setup)
+-------------------------------------------------------------------------
+
+  helm list -n monitoring
+  helm uninstall kube-prometheus-stack -n monitoring 2>/dev/null || true
+  helm uninstall loki -n monitoring 2>/dev/null || true
+  kubectl delete pvc --all -n monitoring --ignore-not-found
+  kubectl delete namespace monitoring --ignore-not-found
+
+--------------------------------------------------------------------------------
+Complete cleanup (~5–15 minutes)
+--------------------------------------------------------------------------------
+
+WARNING: Deletes ALL resources and data. Cannot be undone.
+
+  # STEP 0: Remove ALB GA lockdown (if Phase 4.6 security hardening was applied)
+  cd ./terraform-India
+  terraform apply -var="enable_alb_ga_lockdown=false" \
+    -var="enable_waf_association=true" -auto-approve
+
+  # STEP 0.5: Destroy Global Accelerator (optional — do before or after ingress)
+  # cd ./terraform-Global && terraform destroy
+
+  # STEP 1: Delete Kubernetes application
+  cd ./k8s
+  kubectl delete -f game-backend-ingress-alb.yaml
+  # Wait up to 5 minutes. If still Terminating, check:
+  #   kubectl get ingress -n game-app
+  #   kubectl logs -n kube-system -l app.kubernetes.io/name=aws-load-balancer-controller --tail=20
+  # If ALB/SG are gone in AWS but ingress stuck, remove finalizer:
+  #   kubectl patch ingress game-backend-ingress -n game-app \
+  #     -p '{"metadata":{"finalizers":[]}}' --type=merge
+  sleep 60
+  kubectl delete namespace game-app
+
+  # If namespace stuck:
+  kubectl get namespace game-app -o json \
+    | jq '.spec.finalizers = []' \
+    | kubectl replace --raw /api/v1/namespaces/game-app/finalize -f -
+
+  # STEP 2: CloudWatch + legacy monitoring
+  kubectl delete -f adot-collector.yaml --ignore-not-found
+  helm uninstall kube-prometheus-stack -n monitoring 2>/dev/null || true
+  kubectl delete namespace monitoring --ignore-not-found
+  kubectl delete namespace amazon-cloudwatch --ignore-not-found
+  sleep 30
+
+  # STEP 3: Uninstall controllers
+  helm uninstall aws-load-balancer-controller -n kube-system
+  helm uninstall external-secrets -n external-secrets
+
+  # STEP 3.5: Clean up K8s-created security groups (blocks VPC delete)
+  VPC_ID=$(cd ./terraform-India && terraform output -raw vpc_id)
+  aws ec2 describe-security-groups --region ap-south-1 \
+    --filters "Name=vpc-id,Values=$VPC_ID" \
+    --query 'SecurityGroups[?GroupName!=`default`].{ID:GroupId,Name:GroupName}' \
+    --output table
+  # Delete k8s-* security groups manually if needed
+
+  # STEP 4: Detach WAF (ALB must be gone first, or association is already removed)
+  cd ./terraform-India
+  terraform apply -var="enable_alb_ga_lockdown=false" \
+    -var="enable_waf_association=false" -auto-approve
+
+  # STEP 5: Destroy all Terraform infrastructure
+  # Required flags: ALB and GA are gone — lockdown/WAF data sources fail without these.
+  terraform destroy -var="enable_alb_ga_lockdown=false" \
+    -var="enable_waf_association=false" -auto-approve
+
+Verify:
+
+  terraform show
+  # Should output: No state.
+
+================================================================================
+5. PARTIAL OPERATIONS
+================================================================================
+
+Restart application only
+------------------------
+
+  kubectl rollout restart deployment/game-backend -n game-app
+
+Update application image (ECR)
+------------------------------
+
+  kubectl set image deployment/game-backend \
+    game-backend=YOUR_AWS_ACCOUNT_ID.dkr.ecr.ap-south-1.amazonaws.com/game-backend:NEW_TAG \
+    -n game-app
+  kubectl rollout status deployment/game-backend -n game-app
+
+Scale application
+-----------------
+
+  kubectl scale deployment/game-backend --replicas=3 -n game-app
+
+Delete only application (keep infrastructure)
+---------------------------------------------
+
+  kubectl delete namespace game-app
+  # Redeploy: Phase 4 + 4.5
+
+Redeploy CloudWatch monitoring only
+-----------------------------------
+
+  cd ./k8s
+  ./cloudwatch-deploy.sh
+
+Force External Secrets sync after updating AWS Secrets Manager
+--------------------------------------------------------------
+
+  kubectl annotate externalsecret mongodb-external-secret -n game-app \
+    force-sync=$(date +%s) --overwrite
+  kubectl rollout restart deployment/game-backend -n game-app
+
+================================================================================
+6. EKS CONSOLE ACCESS
+================================================================================
+
+Included in Terraform for new clusters. Enables AWS EKS Console Resources tab.
+
+For existing clusters (CONFIG_MAP-only auth):
+
+  aws eks update-cluster-config --region ap-south-1 --name eks_cluster_ap_south_1 \
+    --access-config authenticationMode=API_AND_CONFIG_MAP
+  aws eks wait cluster-active --region ap-south-1 --name eks_cluster_ap_south_1
+  cd ./terraform-India && terraform apply
+
+Add users via terraform.tfvars:
+
+  eks_access_entry_principal_arns = [
+    "arn:aws:iam::YOUR_AWS_ACCOUNT_ID:user/devops-user",
+    "arn:aws:iam::YOUR_AWS_ACCOUNT_ID:root"
+  ]
+
+Principal ARN formats:
+  IAM User  — arn:aws:iam::ACCOUNT:user/username
+  Root      — arn:aws:iam::ACCOUNT:root
+  IAM Role  — arn:aws:iam::ACCOUNT:role/RoleName
+
+================================================================================
+7. TROUBLESHOOTING
+================================================================================
+
+Issue 1: Pods in ImagePullBackOff
+---------------------------------
+  kubectl describe pod -n game-app -l app=game-backend | grep Image
+  # Ensure ECR image exists and node IAM role has ECR read access
+  kubectl set image deployment/game-backend \
+    game-backend=YOUR_AWS_ACCOUNT_ID.dkr.ecr.ap-south-1.amazonaws.com/game-backend:CORRECT_TAG \
+    -n game-app
+
+Issue 2: Secrets Not Synced
+---------------------------
+  kubectl logs -n external-secrets -l app.kubernetes.io/name=external-secrets --tail=50
+  kubectl rollout restart deployment external-secrets -n external-secrets
+
+Issue 3: ALB Not Created (Ingress ADDRESS empty)
+------------------------------------------------
+  kubectl logs -n kube-system -l app.kubernetes.io/name=aws-load-balancer-controller --tail=100
+  kubectl describe ingress game-backend-ingress -n game-app
+  kubectl rollout restart deployment aws-load-balancer-controller -n kube-system
+
+Issue 4: 504 Gateway Timeout from ALB
+-------------------------------------
+  TARGET_GROUP_ARN=$(aws elbv2 describe-target-groups --region ap-south-1 \
+    --query 'TargetGroups[?contains(TargetGroupName, `gameapp`)].TargetGroupArn' --output text)
+  aws elbv2 describe-target-health --region ap-south-1 --target-group-arn $TARGET_GROUP_ARN
+  # Verify security group allows ALB → pod traffic on port 5000
+
+Issue 5: Pods Can't Connect to MongoDB/Redis
+--------------------------------------------
+  kubectl get secrets -n game-app
+  kubectl apply -f secretstore.yaml external-secrets.yaml
+  kubectl rollout restart deployment/game-backend -n game-app
+
+Issue 6: Terraform Destroy Stuck
+--------------------------------
+  kubectl delete namespace game-app --force --grace-period=0
+  helm uninstall aws-load-balancer-controller -n kube-system
+  # Delete orphaned ALBs and k8s security groups manually, then:
+  terraform destroy -auto-approve
+
+Issue 7: No GameBackend Metrics in CloudWatch
+---------------------------------------------
+  kubectl get pods -n amazon-cloudwatch -l app.kubernetes.io/name=adot-collector
+  kubectl logs -n amazon-cloudwatch deployment/adot-collector --tail=50
+  # Confirm game-backend pods have prometheus.io/scrape annotations
+  kubectl get pods -n game-app -o yaml | grep -A3 prometheus.io
+  # Wait 2–3 min after ADOT deploy, then:
+  aws cloudwatch list-metrics --namespace GameBackend --region ap-south-1
+
+Issue 8: ADOT Collector CrashLoop / IRSA Error
+----------------------------------------------
+  cd ./terraform-India
+  terraform output adot_collector_role_arn
+  # Must match ServiceAccount annotation in adot-collector.yaml
+  kubectl describe sa adot-collector -n amazon-cloudwatch
+
+Issue 9: CloudWatch Logs Empty
+------------------------------
+  kubectl get pods -n amazon-cloudwatch -l app.kubernetes.io/name=fluent-bit
+  aws eks describe-addon --cluster-name eks_cluster_ap_south_1 \
+    --addon-name amazon-cloudwatch-observability --region ap-south-1
+  # Log group: /aws/containerinsights/eks_cluster_ap_south_1/application
+
+Issue 10: WAF Not Blocking Expected Traffic
+-------------------------------------------
+  terraform output waf_association_status
+  # Must be ASSOCIATED — run Phase 4.5 if not
+  aws logs tail aws-waf-logs-game-backend-ap-south-1 --follow --region ap-south-1
+
+================================================================================
+8. ARCHITECTURE SUMMARY
+================================================================================
+
+  Players (Internet)
+         |
+         v
+  AWS Global Accelerator  (6 anycast IPs, client IP preservation enabled)
+         |
+         v
+  Application Load Balancer  (per region, K8s ALB Controller)
+         |
+         v
+  AWS WAF Web ACL  (IP reputation, XSS, SQLi, rate limit)
+         |
+         v
+  Kubernetes Service (ClusterIP)
+         |
+         v
+  game-backend Pods  (Node.js, private nodes, HPA 1–5 replicas)
+    |         |
+    v         v
+  MongoDB    Upstash Redis
+  (Atlas,    (SaaS, via
+  Secrets    External Secrets)
+  Manager)
+
+  Observability (CloudWatch — no in-cluster Prometheus/Grafana):
+    - Fluent Bit  → stdout logs (Pino JSON, user_census, audit events)
+    - CW Agent    → Container Insights (CPU, memory, restarts)
+    - ADOT        → scrapes /metrics → EMF → GameBackend namespace
+    - Terraform   → dashboard + alarms
+    - Sentry      → application errors (unchanged)
+
+================================================================================
+9. COST ESTIMATE
+================================================================================
+
+Monthly costs per region (ap-south-1 example):
+
+  Resource                          Cost/month (approx)
+  --------------------------------  -------------------
+  EKS Control Plane                 ~$73
+  EC2 Nodes (2x t3.medium)          ~$60
+  ALB                               ~$26–46
+  NAT Gateway                       ~$32
+  EBS Volumes                       ~$10
+  WAF Web ACL                       ~$5 + $0.60/M requests
+  CloudWatch Logs (WAF + app)       ~$5–15
+  CloudWatch Metrics (Container     ~$5–10
+    Insights + GameBackend EMF)
+  Data Transfer                     Variable
+
+  Total per region:                 ~$220–250/month
+
+  Note: Dedicated monitoring node group (~$30/month) is optional and can be
+  scaled to 0 now that CloudWatch replaced self-hosted Prometheus/Grafana.
+
+================================================================================
+10. QUICK REFERENCE
+================================================================================
+
+  # Application
+  kubectl get all -n game-app
+  kubectl logs -n game-app -l app=game-backend -f
+  kubectl get ingress -n game-app
+  kubectl rollout restart deployment/game-backend -n game-app
+
+  # Health check
+  ALB_URL=$(kubectl get ingress game-backend-ingress -n game-app \
+    -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+  curl http://$ALB_URL/api/health
+
+  # WAF
+  cd ./terraform-India
+  terraform output waf_association_status
+
+  # Global Accelerator
+  cd ./terraform-Global
+  terraform output global_accelerator_dns_name
+  GA_DNS=$(terraform output -raw global_accelerator_dns_name)
+  curl http://$GA_DNS/api/health
+
+  # CloudWatch monitoring
+  kubectl get pods -n amazon-cloudwatch
+  kubectl logs -n amazon-cloudwatch deployment/adot-collector --tail=20
+  terraform output cloudwatch_dashboard_url
+  aws cloudwatch list-metrics --namespace GameBackend --region ap-south-1
+
+  # Deploy / redeploy monitoring
+  cd ./k8s && ./cloudwatch-deploy.sh
+
+  # Tail app logs in CloudWatch
+  aws logs tail /aws/containerinsights/eks_cluster_ap_south_1/application \
+    --region ap-south-1 --since 5m --filter-pattern "game-backend"
+
+  # Terraform state
+  cd ./terraform-India && terraform show
+
+================================================================================
+11. SUCCESS CHECKLIST
+================================================================================
+
+After deployment, verify:
+
+  [ ] kubectl get nodes — 2+ Ready nodes
+  [ ] aws-load-balancer-controller Running in kube-system
+  [ ] external-secrets Running
+  [ ] game-backend pods Running (1/1) — no redis-0 pod
+  [ ] externalsecrets SecretSynced in game-app
+  [ ] Ingress shows ALB hostname
+  [ ] waf_association_status = ASSOCIATED
+  [ ] curl /api/health returns mongodb + redis connected
+  [ ] curl http://<GA_DNS>/api/health returns 200 (Phase 4.6)
+  [ ] amazon-cloudwatch namespace pods Running (fluent-bit, adot-collector)
+  [ ] GameBackend metrics visible in CloudWatch (list-metrics)
+  [ ] CloudWatch dashboard opens and shows pod + app metrics
+  [ ] user_census logs visible in Logs Insights (after v20June deploy)
+  [ ] Global Accelerator routes to regional ALB
+
+If all checked — DEPLOYMENT SUCCESSFUL.
+
+================================================================================
+12. SECURITY NOTES
+================================================================================
+
+  - Secrets in AWS Secrets Manager (not in code or git)
+  - IAM roles use IRSA (IAM Roles for Service Accounts)
+  - Pods in private subnets (no direct internet)
+  - Services are ClusterIP — exposed only via ALB Ingress
+  - Container images in private ECR (scan-on-push enabled)
+  - WAF on every regional ALB (botnets, XSS, SQLi, DDoS rate limit)
+  - GA client IP preservation — WAF rate limits real player IPs
+  - WAF + application logs in CloudWatch (30-day retention on WAF logs)
+  - SonarQube token in Jenkins credentials — not in Jenkinsfile
+
+================================================================================
+SUPPORT
+================================================================================
+
+If issues are not covered here:
+  1. kubectl logs -n NAMESPACE -l LABEL --tail=100
+  2. kubectl get events -n NAMESPACE --sort-by='.lastTimestamp'
+  3. AWS Console — EKS, EC2, CloudWatch, WAF
+  4. terraform show (terraform-India)
+  5. k8s/CLOUDWATCH-MONITORING.md (monitoring deep-dive)
+  6. aws logs tail aws-waf-logs-game-backend-ap-south-1 --region ap-south-1
+
+================================================================================
+END OF GUIDE
+================================================================================

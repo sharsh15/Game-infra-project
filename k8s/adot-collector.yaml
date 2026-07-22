@@ -1,0 +1,157 @@
+# ADOT collector — scrapes game-backend Prometheus /metrics → CloudWatch EMF
+# Requires: terraform apply (IRSA role) + amazon-cloudwatch-observability addon
+#
+# kubectl apply -f adot-collector.yaml
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: adot-collector
+  namespace: amazon-cloudwatch
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::YOUR_AWS_ACCOUNT_ID:role/AmazonEKS_ADOT_Collector-ap-south-1
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: adot-collector
+rules:
+  - apiGroups: [""]
+    resources: [nodes, nodes/proxy, services, endpoints, pods]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: adot-collector
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: adot-collector
+subjects:
+  - kind: ServiceAccount
+    name: adot-collector
+    namespace: amazon-cloudwatch
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: adot-collector-config
+  namespace: amazon-cloudwatch
+data:
+  otel-config.yaml: |
+    receivers:
+      prometheus:
+        config:
+          scrape_configs:
+            - job_name: game-backend
+              scrape_interval: 30s
+              scrape_timeout: 10s
+              kubernetes_sd_configs:
+                - role: pod
+              relabel_configs:
+                - source_labels: [__meta_kubernetes_namespace]
+                  action: keep
+                  regex: game-app
+                - source_labels: [__meta_kubernetes_pod_label_app]
+                  action: keep
+                  regex: game-backend
+                - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+                  action: keep
+                  regex: "true"
+                - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+                  action: replace
+                  target_label: __metrics_path__
+                  regex: (.+)
+                - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+                  action: replace
+                  regex: ([^:]+)(?::\d+)?;(\d+)
+                  replacement: $1:$2
+                  target_label: __address__
+
+    processors:
+      batch:
+        timeout: 60s
+
+    exporters:
+      awsemf:
+        region: ap-south-1
+        namespace: GameBackend
+        log_group_name: /aws/game-backend/metrics
+        log_stream_name: game-backend-prometheus
+        dimension_rollup_option: NoDimensionRollup
+        metric_declarations:
+          - dimensions: [[event_type]]
+            metric_name_selectors: ["^game_backend_mongodb_logs_24h$"]
+          - dimensions: [[status_code]]
+            metric_name_selectors: ["^game_backend_http_requests_total$"]
+          - dimensions: [[database]]
+            metric_name_selectors: ["^game_backend_database_connections$"]
+          - dimensions: [[status]]
+            metric_name_selectors: ["^game_backend_matchmaking_requests_total$"]
+          - dimensions: [[operation, status]]
+            metric_name_selectors: ["^game_backend_redis_operations_total$"]
+          - dimensions: [[]]
+            metric_name_selectors:
+              - "^game_backend_active_users$"
+              - "^game_backend_total_users$"
+              - "^game_backend_game_sessions_active$"
+              - "^game_backend_mongodb_users_with_logs_24h$"
+              - "^game_backend_battle_pass_purchases_total$"
+              - "^game_backend_active_connections$"
+
+    service:
+      pipelines:
+        metrics:
+          receivers: [prometheus]
+          processors: [batch]
+          exporters: [awsemf]
+      telemetry:
+        logs:
+          level: info
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: adot-collector
+  namespace: amazon-cloudwatch
+  labels:
+    app: adot-collector
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: adot-collector
+  template:
+    metadata:
+      labels:
+        app: adot-collector
+    spec:
+      serviceAccountName: adot-collector
+      nodeSelector:
+        role: general
+      containers:
+        - name: aws-otel-collector
+          image: public.ecr.aws/aws-observability/aws-otel-collector:v0.43.1
+          args:
+            - --config=/conf/otel-config.yaml
+          env:
+            - name: AWS_REGION
+              value: ap-south-1
+          volumeMounts:
+            - name: config
+              mountPath: /conf
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+      volumes:
+        - name: config
+          configMap:
+            name: adot-collector-config

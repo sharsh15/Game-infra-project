@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: game-backend
+  namespace: game-app
+  labels:
+    app: game-backend
+    release: prometheus-stack
+spec:
+  type: ClusterIP  # Internal service - ALB will route to this
+  ports:
+    - port: 80
+      targetPort: 5000
+      name: http
+  selector:
+    app: game-backend

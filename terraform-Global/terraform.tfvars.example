@@ -1,0 +1,7 @@
+# Copy to terraform.tfvars locally (do not commit terraform.tfvars)
+lb_arn_india      = "arn:aws:elasticloadbalancing:ap-south-1:YOUR_AWS_ACCOUNT_ID:loadbalancer/app/YOUR_ALB/YOUR_ID"
+lb_arn_n_virginia = ""
+lb_arn_frankfurt  = ""
+lb_arn_seoul      = ""
+lb_arn_singapore  = ""
+lb_arn_california = ""

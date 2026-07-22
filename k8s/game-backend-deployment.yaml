@@ -1,0 +1,252 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: game-backend
+  namespace: game-app
+  labels:
+    app: game-backend
+spec:
+  # replicas: 1  # Removed - managed by HPA
+  selector:
+    matchLabels:
+      app: game-backend
+  template:
+    metadata:
+      labels:
+        app: game-backend
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "5000"
+        prometheus.io/path: "/metrics"
+    spec:
+      # Schedule on general nodes (not monitoring nodes)
+      nodeSelector:
+        role: general
+      # No imagePullSecrets needed — EKS node IAM role has AmazonEC2ContainerRegistryReadOnly
+      containers:
+      - name: game-backend
+        image: YOUR_AWS_ACCOUNT_ID.dkr.ecr.ap-south-1.amazonaws.com/game-backend:v22July 
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 5000
+        env:
+        # Basic Configuration
+        - name: NODE_ENV
+          value: "production"
+        - name: PORT
+          value: "5000"
+        
+        # MongoDB from External Secrets (synced from AWS Secrets Manager)
+        - name: MONGODB_URI
+          valueFrom:
+            secretKeyRef:
+              name: mongodb-secret
+              key: MONGODB_URI
+        
+        # Upstash Redis (global — synced from AWS Secrets Manager, same in all regions)
+        - name: UPSTASH_REDIS_REST_URL
+          valueFrom:
+            secretKeyRef:
+              name: upstash-secret
+              key: UPSTASH_REDIS_REST_URL
+        - name: UPSTASH_REDIS_REST_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: upstash-secret
+              key: UPSTASH_REDIS_REST_TOKEN
+        
+        # AWS Credentials from External Secrets (synced from AWS Secrets Manager)
+        - name: AWS_ACCESS_KEY_ID
+          valueFrom:
+            secretKeyRef:
+              name: aws-credentials-new
+              key: AWS_ACCESS_KEY_ID
+        - name: AWS_SECRET_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: aws-credentials-new
+              key: AWS_SECRET_ACCESS_KEY
+        - name: AWS_REGION
+          value: "ap-northeast-2"
+        
+        # GameLift Configuration from External Secrets
+        - name: AWS_GAMELIFT_FLEET_ID
+          valueFrom:
+            secretKeyRef:
+              name: aws-credentials-new
+              key: AWS_GAMELIFT_FLEET_ID
+        - name: AWS_GAMELIFT_MATCHMAKING_CONFIG_ARN
+          valueFrom:
+            secretKeyRef:
+              name: aws-credentials-new
+              key: AWS_GAMELIFT_MATCHMAKING_CONFIG_ARN
+        - name: AWS_GAMELIFT_MATCHMAKING_RULESET_ARN
+          valueFrom:
+            secretKeyRef:
+              name: aws-credentials-new
+              key: AWS_GAMELIFT_MATCHMAKING_RULESET_ARN
+        - name: AWS_GAMELIFT_QUEUE_NAME
+          valueFrom:
+            secretKeyRef:
+              name: aws-credentials-new
+              key: AWS_GAMELIFT_QUEUE_NAME
+        - name: AWS_S3_BUCKET_NAME
+          valueFrom:
+            secretKeyRef:
+              name: aws-credentials-new
+              key: AWS_S3_BUCKET_NAME
+        
+        # SMTP Configuration from External Secrets (synced from AWS Secrets Manager)
+        - name: SMTP_HOST
+          valueFrom:
+            secretKeyRef:
+              name: smtp-credentials-new
+              key: SMTP_HOST
+        - name: SMTP_PORT
+          valueFrom:
+            secretKeyRef:
+              name: smtp-credentials-new
+              key: SMTP_PORT
+        - name: SMTP_SECURE
+          valueFrom:
+            secretKeyRef:
+              name: smtp-credentials-new
+              key: SMTP_SECURE
+        - name: EMAIL_USER
+          valueFrom:
+            secretKeyRef:
+              name: smtp-credentials-new
+              key: EMAIL_USER
+        - name: EMAIL_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: smtp-credentials-new
+              key: SMTP_PASSWORD
+        - name: EMAIL_FROM_NAME
+          valueFrom:
+            secretKeyRef:
+              name: smtp-credentials-new
+              key: EMAIL_FROM_NAME
+
+        # Firebase Configuration from External Secrets (synced from AWS Secrets Manager)
+        - name: firebase_type
+          valueFrom:
+            secretKeyRef:
+              name: firebase-secret
+              key: firebase_type
+        - name: firebase_project_id
+          valueFrom:
+            secretKeyRef:
+              name: firebase-secret
+              key: firebase_project_id
+        - name: firebase_private_key_id
+          valueFrom:
+            secretKeyRef:
+              name: firebase-secret
+              key: firebase_private_key_id
+        - name: firebase_private_key
+          valueFrom:
+            secretKeyRef:
+              name: firebase-secret
+              key: firebase_private_key
+        - name: firebase_client_email
+          valueFrom:
+            secretKeyRef:
+              name: firebase-secret
+              key: firebase_client_email
+        - name: firebase_client_id
+          valueFrom:
+            secretKeyRef:
+              name: firebase-secret
+              key: firebase_client_id
+        - name: firebase_auth_uri
+          valueFrom:
+            secretKeyRef:
+              name: firebase-secret
+              key: firebase_auth_uri
+        - name: firebase_token_uri
+          valueFrom:
+            secretKeyRef:
+              name: firebase-secret
+              key: firebase_token_uri
+        - name: firebase_auth_provider_x509_cert_url
+          valueFrom:
+            secretKeyRef:
+              name: firebase-secret
+              key: firebase_auth_provider_x509_cert_url
+        - name: firebase_client_x509_cert_url
+          valueFrom:
+            secretKeyRef:
+              name: firebase-secret
+              key: firebase_client_x509_cert_url
+        - name: firebase_universe_domain
+          valueFrom:
+            secretKeyRef:
+              name: firebase-secret
+              key: firebase_universe_domain
+              
+        # CloudFront Configuration from External Secrets (synced from AWS Secrets Manager)
+        - name: CLOUDFRONT_DOMAIN
+          valueFrom:
+            secretKeyRef:
+              name: cloudfront-secret
+              key: CLOUDFRONT_DOMAIN
+        - name: CLOUDFRONT_KEY_PAIR_ID
+          valueFrom:
+            secretKeyRef:
+              name: cloudfront-secret
+              key: CLOUDFRONT_KEY_PAIR_ID
+        - name: CLOUDFRONT_PRIVATE_KEY
+          valueFrom:
+            secretKeyRef:
+              name: cloudfront-secret
+              key: CLOUDFRONT_PRIVATE_KEY
+        
+        # Health Probes for Better Container Monitoring
+        startupProbe:
+          httpGet:
+            path: /api/health
+            port: 5000
+            scheme: HTTP
+          initialDelaySeconds: 10
+          periodSeconds: 15
+          timeoutSeconds: 3
+          failureThreshold: 20
+          successThreshold: 1
+        
+        readinessProbe:
+          httpGet:
+            path: /api/health
+            port: 5000
+            scheme: HTTP
+          initialDelaySeconds: 10
+          periodSeconds: 20
+          timeoutSeconds: 3
+          failureThreshold: 3
+          successThreshold: 1
+        
+        livenessProbe:
+          httpGet:
+            path: /api/health
+            port: 5000
+            scheme: HTTP
+          initialDelaySeconds: 30
+          periodSeconds: 30
+          timeoutSeconds: 5
+          failureThreshold: 3
+          successThreshold: 1
+        
+        resources:
+          requests:
+            cpu: 250m
+            memory: 512Mi
+          limits:
+            cpu: 1
+            memory: 2Gi
+        # volumeMounts:
+        # - name: uploads
+        #   mountPath: /usr/src/app/uploads
+      # volumes:
+      # - name: uploads
+      #   persistentVolumeClaim:
+      #     claimName: uploads-pvc

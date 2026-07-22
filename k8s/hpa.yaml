@@ -1,0 +1,50 @@
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: game-backend-hpa
+  namespace: game-app
+  labels:
+    app: game-backend
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: game-backend
+  minReplicas: 5
+  maxReplicas: 15
+  metrics:
+  # CPU-based scaling - more aggressive for game workloads
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 60  # Lower threshold for better responsiveness
+  # Memory-based scaling - prevent OOM issues
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 70  # Lower threshold for stability
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 60  # Quick scale-up for traffic spikes
+      policies:
+      - type: Percent
+        value: 100  # Double pods when scaling up
+        periodSeconds: 15
+      - type: Pods
+        value: 4    # Or add max 4 pods at once
+        periodSeconds: 15
+      selectPolicy: Max  # Use the more aggressive policy
+    scaleDown:
+      stabilizationWindowSeconds: 60  # faster cooldown during testing
+      policies:
+      - type: Percent
+        value: 25   # allow up to 25% drop
+        periodSeconds: 30
+      - type: Pods
+        value: 2
+        periodSeconds: 30
+      selectPolicy: Max

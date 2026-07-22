@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aws-auth
+  namespace: kube-system
+data:
+  mapRoles: |
+    - rolearn: arn:aws:iam::YOUR_AWS_ACCOUNT_ID:role/eks-node-group-ap-south-1
+      username: system:node:{{EC2PrivateDNSName}}
+      groups:
+        - system:bootstrappers
+        - system:nodes
+  mapUsers: |
+    - userarn: arn:aws:iam::YOUR_AWS_ACCOUNT_ID:user/devops-user
+      username: devops-user
+      groups:
+        - system:masters

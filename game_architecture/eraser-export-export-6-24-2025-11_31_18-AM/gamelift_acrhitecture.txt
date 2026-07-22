@@ -1,0 +1,42 @@
+GameLift Multi-Region Architecture: Detailed Flow (Updated 2026)
+
+1. Player Connection and Routing
+Players connect using AWS Global Accelerator (a9e9a1dd852db70bc.awsglobalaccelerator.com or static IPs 52.223.33.101, 35.71.152.52).
+Global Accelerator routes to the closest healthy AWS region: ap-south-1 (India), us-east-1 (N.Virginia), or us-west-1 (California).
+Additional regions configured: eu-central-1 (Frankfurt), ap-northeast-2 (Seoul), ap-southeast-1 (Singapore).
+
+2. Backend API vs Game Session
+- Backend API: Served by EKS game pods via ALB in each region (routed through Global Accelerator).
+- Game Sessions: Hosted by GameLift Fleets; matchmaking decides which region/fleet hosts each match.
+
+3. Centralized Matchmaking (ap-northeast-2 / Seoul)
+GameLift FlexMatch is deployed in ap-northeast-2 (Seoul).
+All matchmaking requests from all regions are sent to this central service.
+The matchmaking service:
+- Collects player attributes and preferences
+- Groups players into fair matches (skill, latency, etc.)
+- Decides the best region/fleet for each match
+- Uses queues: Matchmaking-Queue; ruleset: 1v1Matchmaking
+
+4. Regional GameLift Fleets
+GameLift Fleet: fleet-40a3a243-fe07-45e7-9714-b1519163ad12 (ap-northeast-2).
+Fleets can be added in other regions as needed.
+Auto-scaling based on active game sessions and player demand.
+
+5. Match Placement
+Matchmaking selects the optimal fleet and sends StartGameSessionPlacement.
+The chosen fleet launches a new game session.
+Returns Game Session ID and connection details (IP, port, region) to players.
+
+6. Player Session Assignment
+Players connect to the game session in the chosen region (could be any region with a fleet).
+Backend (EKS) receives matchmaking results and relays to clients.
+
+7. Game Session Lifecycle
+Players connect to the game server and play.
+Game server reports activity to GameLift and backend.
+On match end, session terminates and resources are freed.
+
+8. Autoscaling and Health
+Fleets scale based on sessions, demand, and instance health.
+If a fleet is full or unhealthy, matchmaking places matches elsewhere.

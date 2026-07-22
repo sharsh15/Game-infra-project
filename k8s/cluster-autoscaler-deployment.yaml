@@ -1,0 +1,252 @@
+# ========================================
+# Deployment for Cluster Autoscaler
+# ========================================
+# This is the actual autoscaler application that runs as a pod
+# It combines AWS IAM permissions + Kubernetes RBAC permissions
+# to monitor the cluster and scale nodes automatically
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cluster-autoscaler
+  namespace: kube-system
+  labels:
+    app: cluster-autoscaler
+spec:
+  # ========================================
+  # Replica Configuration
+  # ========================================
+  replicas: 1
+  # Why only 1 replica?
+  # - Autoscaler uses leader election (only one actively scales)
+  # - Multiple replicas would compete and cause conflicts
+  # - For HA, you can run 2+ replicas (they'll elect a leader)
+  
+  selector:
+    matchLabels:
+      app: cluster-autoscaler
+  
+  template:
+    metadata:
+      labels:
+        app: cluster-autoscaler
+      annotations:
+        # Prometheus scraping (if you have Prometheus installed)
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8085"
+        # Autoscaler exposes metrics at :8085/metrics
+    
+    spec:
+      # ========================================
+      # Priority and Security
+      # ========================================
+      priorityClassName: system-cluster-critical
+      # Why: Ensures autoscaler pod is NEVER evicted during resource pressure
+      # Same priority as: kube-proxy, coredns, metrics-server
+      # Without this: Autoscaler could be evicted → cluster can't scale!
+      
+      securityContext:
+        runAsNonRoot: true
+        # Don't run as root user (security best practice)
+        
+        runAsUser: 65534
+        # Run as user ID 65534 (the "nobody" user)
+        # Even if compromised, attacker has minimal privileges
+        
+        fsGroup: 65534
+        # File system group ID
+        
+        seccompProfile:
+          type: RuntimeDefault
+          # Restricts system calls the container can make
+          # Prevents privilege escalation attacks
+      
+      # ========================================
+      # ServiceAccount - THE CRITICAL LINK!
+      # ========================================
+      serviceAccountName: cluster-autoscaler
+      # This links to:
+      # 1. ServiceAccount (has AWS IAM role annotation)
+      # 2. RBAC (has Kubernetes permissions)
+      # Pod inherits BOTH AWS and K8s permissions!
+      
+      # ========================================
+      # Container Configuration
+      # ========================================
+      containers:
+        - name: cluster-autoscaler
+          
+          # ----------------------------------------
+          # Container Image
+          # ----------------------------------------
+          image: registry.k8s.io/autoscaling/cluster-autoscaler:v1.34.0
+          # Version MUST match your EKS Kubernetes version!
+          # Your EKS: 1.34 → Use v1.34.x
+          # 
+          # Image registry: registry.k8s.io (official Kubernetes registry)
+          # Size: ~50MB
+          # 
+          # Version compatibility:
+          # - EKS 1.33 → v1.33.x
+          # - EKS 1.32 → v1.32.x
+          # - EKS 1.31 → v1.31.x
+          
+          imagePullPolicy: "Always"
+          # Always pull latest image (ensures you get security patches)
+          
+          # ----------------------------------------
+          # Resource Requests and Limits
+          # ----------------------------------------
+          resources:
+            limits:
+              cpu: 100m          # 0.1 vCPU (10% of 1 core)
+              memory: 600Mi      # 600 MB RAM
+            requests:
+              cpu: 100m
+              memory: 600Mi
+          
+          # Why these values?
+          # - Autoscaler is lightweight (just makes decisions)
+          # - Doesn't process data, just monitors and calls APIs
+          # - 100m CPU is enough for ~1000 nodes
+          # - 600Mi memory handles cluster metadata
+          #
+          # When to increase:
+          # - If managing >1000 nodes → increase to 200m CPU, 1Gi memory
+          # - If seeing OOMKilled → increase memory
+          
+          # ----------------------------------------
+          # Command and Arguments - THE BRAIN!
+          # ----------------------------------------
+          command:
+            - ./cluster-autoscaler
+            
+            # Logging verbosity (1-10, higher = more verbose)
+            - --v=6
+            # Level 6 shows: detailed scaling decisions, evaluations, node changes, errors
+            # Level 4: Scaling decisions, node changes, errors
+            # Level 10: Debug everything (very noisy!)
+            
+            - --stderrthreshold=info
+            # Log level threshold (info, warning, error)
+            
+            # ========================================
+            # Cloud Provider Configuration
+            # ========================================
+            - --cloud-provider=aws
+            # Tell autoscaler to use AWS Auto Scaling API
+            # Other options: gce (Google), azure, etc.
+            
+            # ========================================
+            # Node Group Discovery - CRITICAL!
+            # ========================================
+            - --node-group-auto-discovery=asg:tag=k8s.io/cluster-autoscaler/enabled,k8s.io/cluster-autoscaler/eks_cluster_ap_south_1
+            # This is HOW autoscaler finds your node groups!
+            #
+            # Format: asg:tag=KEY1,KEY2
+            # Means: "Find Auto Scaling Groups with BOTH tags"
+            #
+            # Your node group has these tags (from Terraform):
+            # 1. k8s.io/cluster-autoscaler/enabled = "true"
+            # 2. k8s.io/cluster-autoscaler/eks_cluster_ap_south_1 = "owned"
+            #
+            # Autoscaler will:
+            # 1. List all ASGs in ap-south-1
+            # 2. Filter by tag: k8s.io/cluster-autoscaler/enabled=true
+            # 3. Filter by tag: k8s.io/cluster-autoscaler/eks_cluster_ap_south_1=owned
+            # 4. Manage only those ASGs
+            #
+            # Result: Finds "eks-private-nodes-ap-south-1-*" ASG
+            
+            # ========================================
+            # Scaling Behavior Configuration
+            # ========================================
+            
+            # Don't skip nodes with local storage
+            - --skip-nodes-with-local-storage=false
+            # If true: Won't scale down nodes with emptyDir volumes
+            # If false: Can scale down (data will be lost, but that's OK for temp data)
+            # Your use case: false (game sessions are temporary)
+            
+            # Expander strategy (how to choose which node group to scale)
+            - --expander=least-waste
+            # Options:
+            # - least-waste: Choose option that wastes least resources (RECOMMENDED)
+            # - most-pods: Maximize pod density
+            # - priority: Use priority-based ordering
+            # - random: Random selection (testing only)
+            #
+            # Example with least-waste:
+            # Pending pod needs: 500m CPU, 1Gi RAM
+            # Option A: Add t3.medium (2 vCPU, 4Gi) → Waste: 1.5 vCPU, 3Gi
+            # Option B: Add t3.small (2 vCPU, 2Gi) → Waste: 1.5 vCPU, 1Gi
+            # Chooses: Option B (less waste)
+            
+            # Balance similar node groups
+            - --balance-similar-node-groups
+            # If you have multiple node groups (e.g., different AZs):
+            # - Spreads pods evenly across them
+            # - Prevents one AZ from being overloaded
+            # Your setup: 2 subnets (ap-south-1a, ap-south-1b)
+            # This ensures even distribution
+            
+            # Don't skip nodes with system pods
+            - --skip-nodes-with-system-pods=false
+            # If true: Won't scale down nodes running kube-proxy, etc.
+            # If false: Can scale down (system pods will be rescheduled)
+            # Safe to set false (system pods are DaemonSets, they'll move)
+            
+            # ========================================
+            # Scale Down Configuration
+            # ========================================
+            # (Using defaults, but you can customize)
+            #
+            # Available options (commented out, using defaults):
+            # - --scale-down-enabled=true                    # Enable scale down (default: true)
+            # - --scale-down-delay-after-add=10m             # Wait 10min after scale up before scale down
+            # - --scale-down-unneeded-time=10m               # Node must be unneeded for 10min before removal
+            # - --scale-down-utilization-threshold=0.5       # Remove nodes below 50% utilization
+            # - --max-node-provision-time=15m                # Max time to wait for node to become ready
+            #
+            # Why defaults are good:
+            # - 10min delay prevents thrashing (scale up → immediate scale down)
+            # - 50% threshold is reasonable (not too aggressive)
+            
+          # ----------------------------------------
+          # Volume Mounts
+          # ----------------------------------------
+          volumeMounts:
+            - name: ssl-certs
+              mountPath: /etc/ssl/certs/ca-certificates.crt
+              readOnly: true
+          # Why: Autoscaler needs SSL certificates to verify AWS API endpoints
+          # Mounts host's CA certificates into container
+          
+          # ----------------------------------------
+          # Security Context (Container Level)
+          # ----------------------------------------
+          securityContext:
+            allowPrivilegeEscalation: false
+            # Prevents container from gaining more privileges
+            
+            capabilities:
+              drop:
+                - ALL
+            # Drop all Linux capabilities (principle of least privilege)
+            # Container can't perform privileged operations
+            
+            readOnlyRootFilesystem: true
+            # Container's root filesystem is read-only
+            # Prevents malware from writing to disk
+            # Autoscaler doesn't need to write to disk (only reads config)
+      
+      # ========================================
+      # Volumes
+      # ========================================
+      volumes:
+        - name: ssl-certs
+          hostPath:
+            path: "/etc/ssl/certs/ca-bundle.crt"
+            # Path to SSL certificates on the host node
+            # Used to verify AWS API SSL connections
+

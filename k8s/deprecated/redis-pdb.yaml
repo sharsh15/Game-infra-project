@@ -1,0 +1,15 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: redis-pdb
+  namespace: game-app
+  labels:
+    app: redis
+spec:
+  # Ensure at least 1 Redis pod is always available
+  # Since Redis has only 1 replica, this prevents any voluntary disruption
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: redis
+

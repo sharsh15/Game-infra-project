@@ -1,0 +1,257 @@
+# ========================================
+# RBAC (Role-Based Access Control) for Cluster Autoscaler
+# ========================================
+# This file defines what the cluster-autoscaler ServiceAccount can do INSIDE Kubernetes
+# It's separate from AWS IAM permissions (which control AWS API access)
+#
+# Contains 4 resources:
+# 1. ClusterRole - Cluster-wide permissions
+# 2. Role - Namespace-specific permissions (kube-system)
+# 3. ClusterRoleBinding - Links ClusterRole to ServiceAccount
+# 4. RoleBinding - Links Role to ServiceAccount
+
+---
+# ========================================
+# 1. ClusterRole - Cluster-Wide Permissions
+# ========================================
+# Defines WHAT actions can be performed on WHICH resources
+# "Cluster" means across ALL namespaces
+
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cluster-autoscaler
+  labels:
+    k8s-addon: cluster-autoscaler.addons.k8s.io
+    k8s-app: cluster-autoscaler
+rules:
+  # ----------------------------------------
+  # Events and Endpoints
+  # ----------------------------------------
+  # Purpose: Log scaling activities and store status
+  - apiGroups: [""]
+    resources: ["events", "endpoints"]
+    verbs: ["create", "patch"]
+    # Why: Autoscaler creates events like "Scaled up to 4 nodes"
+    #      You can see these with: kubectl get events -n kube-system
+
+  # ----------------------------------------
+  # Pod Eviction
+  # ----------------------------------------
+  # Purpose: Safely remove pods when scaling down nodes
+  - apiGroups: [""]
+    resources: ["pods/eviction"]
+    verbs: ["create"]
+    # Why: Before removing a node, autoscaler must evict pods gracefully
+    #      Respects PodDisruptionBudgets (won't evict too many pods at once)
+
+  # ----------------------------------------
+  # Pod Status Updates
+  # ----------------------------------------
+  - apiGroups: [""]
+    resources: ["pods/status"]
+    verbs: ["update"]
+    # Why: Mark pods as "Evicted" in their status
+
+  # ----------------------------------------
+  # Endpoints (Leader Election)
+  # ----------------------------------------
+  - apiGroups: [""]
+    resources: ["endpoints"]
+    resourceNames: ["cluster-autoscaler"]
+    verbs: ["get", "update"]
+    # Why: If running multiple autoscaler replicas, they elect a leader
+    #      Only one replica actively scales (others are standby)
+
+  # ----------------------------------------
+  # Nodes - THE MOST IMPORTANT!
+  # ----------------------------------------
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["watch", "list", "get", "update"]
+    # Why: 
+    #   - watch: Monitor node additions/deletions in real-time
+    #   - list: Get all nodes to calculate capacity
+    #   - get: Check individual node details (CPU, memory, pods)
+    #   - update: Mark nodes as "unschedulable" before removal
+
+  # ----------------------------------------
+  # Core Resources - Understanding Cluster State
+  # ----------------------------------------
+  - apiGroups: [""]
+    resources:
+      - "namespaces"
+      - "pods"
+      - "services"
+      - "replicationcontrollers"
+      - "persistentvolumeclaims"
+      - "persistentvolumes"
+    verbs: ["watch", "list", "get"]
+    # Why:
+    #   - namespaces: Know which namespaces exist
+    #   - pods: See pending pods (trigger for scaling up)
+    #   - services: Understand pod dependencies
+    #   - replicationcontrollers: Old-style pod management
+    #   - persistentvolumeclaims/persistentvolumes: Don't remove nodes with attached volumes
+
+  # ----------------------------------------
+  # Extensions API - ReplicaSets and DaemonSets
+  # ----------------------------------------
+  - apiGroups: ["extensions"]
+    resources: ["replicasets", "daemonsets"]
+    verbs: ["watch", "list", "get"]
+    # Why:
+    #   - replicasets: Understand pod ownership
+    #   - daemonsets: Don't evict DaemonSet pods (they run on every node)
+
+  # ----------------------------------------
+  # Policy API - Pod Disruption Budgets
+  # ----------------------------------------
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["watch", "list"]
+    # Why: Respect PodDisruptionBudgets when evicting pods
+    #      Example: "Always keep at least 2 replicas running"
+    #      Autoscaler won't evict pods if it violates PDB
+
+  # ----------------------------------------
+  # Apps API - Modern Workloads
+  # ----------------------------------------
+  - apiGroups: ["apps"]
+    resources: ["statefulsets", "replicasets", "daemonsets"]
+    verbs: ["watch", "list", "get"]
+    # Why:
+    #   - statefulsets: Pods with stable identities (databases)
+    #   - replicasets: Modern pod controllers (created by Deployments)
+    #   - daemonsets: One pod per node (monitoring agents)
+
+  # ----------------------------------------
+  # Storage API - Dynamic Provisioning
+  # ----------------------------------------
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses", "csinodes", "csidrivers", "csistoragecapacities"]
+    verbs: ["watch", "list", "get"]
+    # Why: Understand storage requirements
+    #      - storageclasses: Types of storage (gp3, io1, etc.)
+    #      - csinodes: CSI driver info per node
+    #      - csistoragecapacities: Available storage capacity
+
+  # ----------------------------------------
+  # Batch API - Jobs and CronJobs
+  # ----------------------------------------
+  - apiGroups: ["batch", "extensions"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "watch", "patch"]
+    # Why: Understand job pods (different eviction rules)
+    #      Don't evict running job pods unless necessary
+
+  # ----------------------------------------
+  # Volume Attachments - Storage Monitoring
+  # ----------------------------------------
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["volumeattachments"]
+    verbs: ["get", "list", "watch"]
+    # Why: Monitor volume attachments to understand pod storage dependencies
+    #      Prevents scaling down nodes with attached volumes incorrectly
+
+  # ----------------------------------------
+  # Coordination API - Leader Election (Leases)
+  # ----------------------------------------
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create"]
+    # Why: Create lease for leader election
+
+  - apiGroups: ["coordination.k8s.io"]
+    resourceNames: ["cluster-autoscaler"]
+    resources: ["leases"]
+    verbs: ["get", "update"]
+    # Why: Update lease to maintain leadership
+    #      If leader pod crashes, another replica takes over
+
+---
+# ========================================
+# 2. Role - Namespace-Specific Permissions
+# ========================================
+# Only applies to kube-system namespace
+
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cluster-autoscaler
+  namespace: kube-system
+  labels:
+    k8s-addon: cluster-autoscaler.addons.k8s.io
+    k8s-app: cluster-autoscaler
+rules:
+  # ----------------------------------------
+  # ConfigMaps - Status Storage
+  # ----------------------------------------
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create", "list", "watch"]
+    # Why: Create ConfigMap to store autoscaler status
+
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: 
+      - "cluster-autoscaler-status"
+      - "cluster-autoscaler-priority-expander"
+    verbs: ["delete", "get", "update", "watch"]
+    # Why: Update status ConfigMap with:
+    #      - Last scaling action
+    #      - Current node count
+    #      - Errors encountered
+    #      - Scaling decisions
+    #
+    # You can read it: kubectl get configmap cluster-autoscaler-status -n kube-system -o yaml
+
+---
+# ========================================
+# 3. ClusterRoleBinding - Link ClusterRole to ServiceAccount
+# ========================================
+# Grants the ServiceAccount all permissions defined in the ClusterRole
+
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cluster-autoscaler
+  labels:
+    k8s-addon: cluster-autoscaler.addons.k8s.io
+    k8s-app: cluster-autoscaler
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-autoscaler
+  # Points to the ClusterRole defined above
+subjects:
+  - kind: ServiceAccount
+    name: cluster-autoscaler
+    namespace: kube-system
+    # Points to the ServiceAccount we created in the previous file
+
+---
+# ========================================
+# 4. RoleBinding - Link Role to ServiceAccount
+# ========================================
+# Grants the ServiceAccount namespace-specific permissions (ConfigMaps in kube-system)
+
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cluster-autoscaler
+  namespace: kube-system
+  labels:
+    k8s-addon: cluster-autoscaler.addons.k8s.io
+    k8s-app: cluster-autoscaler
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cluster-autoscaler
+  # Points to the Role defined above
+subjects:
+  - kind: ServiceAccount
+    name: cluster-autoscaler
+    namespace: kube-system
+    # Points to the ServiceAccount we created in the previous file
+

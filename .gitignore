@@ -1,0 +1,29 @@
+# Terraform
+*.tfstate
+*.tfstate.*
+*.tfstate.old*
+tfplan
+.terraform/
+crash.log
+override.tf
+*_override.tf
+terraform.tfvars
+*.auto.tfvars
+
+# Secrets / local env
+.env
+*.local.env
+*.local.yaml
+k8s/*-secret-filled.yaml
+**/grafana-admin-secret.yaml
+
+# Logs / noise
+*.log
+apply.log
+plan*.txt
+*.zip
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

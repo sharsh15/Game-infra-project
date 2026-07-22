@@ -1,0 +1,61 @@
+This prometheus-stack-values.yaml file is a comprehensive Helm values configuration that sets up a complete monitoring stack for your Kubernetes cluster. Let me break down what each section does:
+🎯 Purpose
+This file configures the kube-prometheus-stack Helm chart, which deploys Prometheus, Grafana, AlertManager, and various exporters in one package for complete observability.
+📊 Prometheus Configuration (Lines 8-69)
+Data Management:
+Retention: 30 days of metrics data, max 8GB storage
+Storage: 10GB persistent volume using AWS GP2 storage class
+Resources: 200m-1 CPU, 512Mi-2Gi memory allocation
+Service Discovery:
+Auto-discovery: Monitors any service/pod with prometheus.io/scrape=true annotation
+Custom scrape config: Specifically targets your game backend in the game-app namespace
+Metrics path: Uses prometheus.io/path annotation (defaults to /metrics)
+External Access:
+LoadBalancer: Exposes Prometheus on AWS Network Load Balancer for external access
+
+📈 Grafana Configuration (Lines 71-168)
+Authentication & Storage:
+Admin password: prometheus-grafana-admin
+Persistent storage: 5GB for dashboards and settings
+Resources: 100m-500m CPU, 256Mi-1Gi memory
+Dashboard Automation:
+Custom dashboard: Pre-built "Game Backend Overview" dashboard
+Metrics displayed: Service health, HTTP request rates, active users
+Auto-refresh: 30-second intervals
+Plugins: Clock and pie chart visualizations
+External Access:
+LoadBalancer: External access via AWS NLB
+
+🚨 AlertManager Configuration (Lines 170-186)
+Purpose: Handles alert routing and notifications
+Storage: 2GB persistent volume
+Resources: Lightweight allocation (50m-200m CPU)
+🔍 Monitoring Components (Lines 188-199)
+Node Exporter: Collects hardware and OS metrics from each Kubernetes node
+Kube-State-Metrics: Collects Kubernetes object state (pods, deployments, services)
+
+⚠️ Default Alerting Rules (Lines 205-248)
+Built-in Alerts for:
+Infrastructure: Node health, disk space, memory usage
+Kubernetes: Pod crashes, deployment failures, resource limits
+Prometheus: Scraping failures, rule evaluation errors
+Applications: High error rates, response time issues
+
+🎮 Game-Specific Features
+Custom Scraping:
+Automatically discovers your game backend pods
+Scrapes metrics from /metrics endpoint
+Labels metrics with pod and namespace information
+Game Dashboard:
+Service Health: Shows if your backend is up/down
+HTTP Metrics: Request rates by method and route
+Business Metrics: Active user count (24-hour window)
+
+🚀 What This Enables
+Complete Observability: Monitor infrastructure, Kubernetes, and your application
+Zero-Config Discovery: Automatically finds and monitors services with Prometheus annotations
+Visual Dashboards: Pre-built and custom dashboards for your game backend
+Proactive Alerting: Get notified before problems affect users
+External Access: Monitor from anywhere via LoadBalancer URLs
+Production Ready: Persistent storage, resource limits, and scaling considerations
+This configuration transforms your Kubernetes cluster into a fully observable system with enterprise-grade monitoring capabilities specifically tailored for your game backend!

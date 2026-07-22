@@ -1,0 +1,6 @@
+# Example: customize who gets EKS console/API access (Access Entries)
+eks_access_entry_principal_arns = [
+  "arn:aws:iam::YOUR_AWS_ACCOUNT_ID:user/devops-user",
+  "arn:aws:iam::YOUR_AWS_ACCOUNT_ID:root"
+]
+

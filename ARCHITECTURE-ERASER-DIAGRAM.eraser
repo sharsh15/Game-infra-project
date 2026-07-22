@@ -1,0 +1,194 @@
+// =============================================================================
+// Game Backend — Full AWS Architecture Diagram (Eraser DSL)
+// =============================================================================
+//
+// HOW TO USE:
+//   1. Open https://app.eraser.io
+//   2. New file → "+" → Diagram → "Cloud Architecture Diagram"
+//   3. Open the "Code" panel (diagram-as-code editor)
+//   4. Delete any placeholder code
+//   5. Copy everything from "direction down" below through the legend block
+//   6. Paste → diagram renders automatically
+//
+// TIP: If layout is cramped, click "Auto Layout" in Eraser after pasting.
+//
+// Updated: June 2026 | AWS Account: YOUR_AWS_ACCOUNT_ID
+// =============================================================================
+
+direction down
+typeface clean
+colorMode bold
+
+// ─── CLIENTS ───────────────────────────────────────────────────────────────────
+
+Clients [icon: users, color: gray] {
+  UnityClient [icon: smartphone, label: "Unity Mobile Client"]
+  UnityAssets [icon: smartphone, label: "Unity Client (Assets)"]
+  AdminPanel [icon: laptop, label: "Admin Panel"]
+}
+
+// ─── GLOBAL EDGE ─────────────────────────────────────────────────────────────
+
+GlobalEdge [icon: aws-global-accelerator, color: purple] {
+  GlobalAccelerator [icon: aws-global-accelerator, label: "AWS Global Accelerator"]
+  ShieldStandard [icon: aws-shield, label: "AWS Shield Standard"]
+  CloudFront [icon: aws-cloudfront, label: "CloudFront CDN (partial)"]
+  GAFlowLogsS3 [icon: aws-simple-storage-service, label: "S3 — GA Flow Logs"]
+}
+
+// ─── 6 REGIONAL DEPLOYMENTS ──────────────────────────────────────────────────
+
+SixRegions [icon: aws-region, color: blue, label: "6 Regional Deployments"] {
+  RegionMumbai [icon: aws-region, label: "ap-south-1 Mumbai"]
+  RegionVirginia [icon: aws-region, label: "us-east-1 N. Virginia"]
+  RegionCalifornia [icon: aws-region, label: "us-west-1 California"]
+  RegionFrankfurt [icon: aws-region, label: "eu-central-1 Frankfurt"]
+  RegionSeoul [icon: aws-region, label: "ap-northeast-2 Seoul"]
+  RegionSingapore [icon: aws-region, label: "ap-southeast-1 Singapore"]
+}
+
+// ─── REGIONAL VPC (identical in all 6 regions) ─────────────────────────────────
+
+RegionalVPC [icon: aws-vpc, color: green, label: "Regional VPC (×6 identical)"] {
+
+  PublicSubnets [icon: aws-vpc, color: blue, label: "Public Subnets"] {
+    InternetGateway [icon: aws-internet-gateway, label: "Internet Gateway"]
+    NATGateway [icon: aws-nat-gateway, label: "NAT Gateway + EIP"]
+    WAF [icon: aws-waf, label: "AWS WAF v2 Web ACL"]
+    ALB [icon: aws-elb-application-load-balancer, label: "ALB (K8s Ingress :80)"]
+    GrafanaNLB [icon: aws-elb-network-load-balancer, label: "NLB — Grafana :80"]
+    WAFLogs [icon: aws-cloudwatch, label: "CloudWatch WAF Logs"]
+  }
+
+  PrivateSubnets [icon: aws-vpc, color: green, label: "Private Subnets"] {
+
+    EKSCluster [icon: aws-elastic-kubernetes-service, color: orange, label: "Amazon EKS Cluster"] {
+
+      K8sControllers [icon: kubernetes, label: "K8s Controllers"] {
+        ALBController [icon: kubernetes, label: "AWS LB Controller"]
+        ExternalSecrets [icon: k8s-secret, label: "External Secrets Operator"]
+        ClusterAutoscaler [icon: kubernetes, label: "Cluster Autoscaler"]
+        HPA [icon: kubernetes, label: "HPA (2-15 pods)"]
+      }
+
+      AppNodeGroup [icon: aws-ec2, label: "App Node Group (t3.medium)"] {
+        GameBackendPods [icon: aws-ec2, label: "game-backend Pods :5000"]
+      }
+
+      MonitoringNodeGroup [icon: aws-ec2, label: "Monitoring Node Group"] {
+        Prometheus [icon: prometheus, label: "Prometheus (EBS 30d)"]
+        Grafana [icon: grafana, label: "Grafana"]
+        Alertmanager [icon: aws-managed-service-for-prometheus, label: "Alertmanager"]
+        NodeExporter [icon: prometheus, label: "node-exporter"]
+      }
+
+      EKSAddons [icon: aws-elastic-kubernetes-service, label: "EKS Addons"] {
+        VPCCNI [icon: aws-vpc, label: "VPC CNI"]
+        CoreDNS [icon: k8s-c-m, label: "CoreDNS"]
+        KubeProxy [icon: k8s-k-proxy, label: "kube-proxy"]
+        MetricsServer [icon: aws-elastic-kubernetes-service, label: "metrics-server"]
+        EBSCSIDriver [icon: aws-elastic-block-store, label: "EBS CSI Driver"]
+      }
+    }
+  }
+
+  VPCFlowLogsS3 [icon: aws-vpc-flow-logs, label: "S3 — VPC Flow Logs"]
+  SecurityGroups [icon: aws-vpc, label: "Security Groups"]
+}
+
+// ─── AWS GLOBAL / ACCOUNT SERVICES ───────────────────────────────────────────
+
+AWSGlobalServices [icon: aws-region, color: orange, label: "AWS Global / Account Services"] {
+
+  ECR [icon: aws-elastic-container-registry, label: "Amazon ECR (game-backend)"]
+  SecretsManager [icon: aws-secrets-manager, label: "AWS Secrets Manager"]
+  GameLift [icon: aws-gamelift, label: "GameLift FlexMatch (Seoul)"]
+  JenkinsEC2 [icon: aws-ec2, label: "EC2 Jenkins CI + SonarQube"]
+  CloudTrail [icon: aws-cloudtrail, label: "CloudTrail (multi-region)"]
+  IAM [icon: aws-iam-role, label: "IAM Roles + OIDC + IRSA"]
+  TerraformStateS3 [icon: aws-simple-storage-service, label: "S3 — Terraform State"]
+  TerraformLockDDB [icon: aws-dynamodb, label: "DynamoDB — TF Lock"]
+}
+
+// ─── SECRETS IN SECRETS MANAGER ──────────────────────────────────────────────
+
+SecretsDetail [icon: aws-secrets-manager, color: yellow, label: "Secrets (synced per region)"] {
+  SecretMongoDB [icon: aws-secrets-manager, label: "game-backend/mongodb"]
+  SecretUpstash [icon: aws-secrets-manager, label: "game-backend/upstash"]
+  SecretAWSCreds [icon: aws-secrets-manager, label: "game-backend/aws-credentials"]
+  SecretFirebase [icon: aws-secrets-manager, label: "game-backend/firebase"]
+  SecretCloudFront [icon: aws-secrets-manager, label: "game-backend/cloudfront"]
+  SecretSMTP [icon: aws-secrets-manager, label: "game-backend/smtp"]
+}
+
+// ─── EXTERNAL SERVICES (not AWS) ─────────────────────────────────────────────
+
+ExternalServices [icon: cloud, color: gray, label: "External Services (SaaS)"] {
+  MongoDBAtlas [icon: mongodb, label: "MongoDB Atlas (global)"]
+  UpstashRedis [icon: redis, label: "Upstash Redis (global REST)"]
+  FirebaseAuth [icon: firebase, label: "Firebase Auth"]
+  SMTPServer [icon: mail, label: "SMTP Email"]
+}
+
+// ─── TRAFFIC & DATA FLOWS ────────────────────────────────────────────────────
+
+UnityClient > GlobalAccelerator: API traffic
+UnityAssets > CloudFront: Assets / DLC
+GlobalAccelerator > WAF: nearest healthy region
+WAF > ALB
+ALB > GameBackendPods: HTTP :80
+GameBackendPods > MongoDBAtlas: player data
+GameBackendPods > UpstashRedis: sessions / cache
+GameBackendPods > GameLift: matchmaking
+GameBackendPods > FirebaseAuth: auth
+GameBackendPods > CloudFront: signed URLs
+GameBackendPods > SMTPServer: email
+GameBackendPods > NATGateway: outbound internet
+
+GlobalAccelerator > RegionMumbai
+GlobalAccelerator > RegionVirginia
+GlobalAccelerator > RegionCalifornia
+GlobalAccelerator > RegionFrankfurt
+GlobalAccelerator > RegionSeoul
+GlobalAccelerator > RegionSingapore
+
+RegionMumbai > RegionalVPC
+RegionVirginia > RegionalVPC
+RegionCalifornia > RegionalVPC
+RegionFrankfurt > RegionalVPC
+RegionSeoul > RegionalVPC
+RegionSingapore > RegionalVPC
+
+GlobalAccelerator > GAFlowLogsS3: flow logs
+RegionalVPC > VPCFlowLogsS3: flow logs
+WAF > WAFLogs: request logs
+
+ExternalSecrets > SecretsManager: sync
+SecretsManager > SecretMongoDB
+SecretsManager > SecretUpstash
+SecretsManager > SecretAWSCreds
+SecretsManager > SecretFirebase
+SecretsManager > SecretCloudFront
+SecretsManager > SecretSMTP
+ExternalSecrets > GameBackendPods: inject secrets
+
+Prometheus > GameBackendPods: scrape /metrics
+Grafana > GrafanaNLB: expose dashboards
+
+JenkinsEC2 > ECR: build and push
+ECR > GameBackendPods: pull image
+
+ALBController > ALB: creates ALB
+HPA > GameBackendPods: autoscale pods
+ClusterAutoscaler > AppNodeGroup: scale nodes
+
+AdminPanel > MongoDBAtlas: admin data
+
+// ─── LEGEND ──────────────────────────────────────────────────────────────────
+
+legend [position: bottom-right] {
+  [icon: aws-global-accelerator, label: AWS service (Terraform)]
+  [icon: mongodb, label: External SaaS]
+  [connection: >, label: Traffic / data flow]
+  [color: green, label: Regional VPC replicated ×6]
+}
